@@ -1,0 +1,35 @@
+{
+  "manifest_version": 3,
+  "name": "RASTRO IG-RELATIONS",
+  "version": "0.3.1",
+  "description": "Captura local de seguidores y seguidos de Instagram, análisis multi-objetivo en grafo y exportación a Excel con registro de actividad.",
+  "permissions": ["storage", "unlimitedStorage", "scripting", "tabs"],
+  "host_permissions": ["https://www.instagram.com/*", "https://*.cdninstagram.com/*", "https://*.fbcdn.net/*"],
+  "icons": { "16": "img/icon16.png", "32": "img/icon32.png", "48": "img/icon48.png", "128": "img/icon128.png" },
+  "action": {
+    "default_title": "RASTRO IG-RELATIONS",
+    "default_popup": "popup.html",
+    "default_icon": { "16": "img/icon16.png", "32": "img/icon32.png", "48": "img/icon48.png" }
+  },
+  "background": { "service_worker": "background.js" },
+  "commands": {
+    "capture-visible": {
+      "suggested_key": { "default": "Alt+Shift+C" },
+      "description": "Capturar las filas visibles de la lista abierta"
+    },
+    "toggle-panel": {
+      "suggested_key": { "default": "Alt+Shift+R" },
+      "description": "Mostrar u ocultar el panel de captura en Instagram"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.instagram.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    { "resources": ["img/mark.png"], "matches": ["https://www.instagram.com/*"] }
+  ]
+}

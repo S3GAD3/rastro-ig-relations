@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <title>RASTRO IG-RELATIONS</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="brand">
+      <img src="img/logo.png" alt="RASTRO IG-RELATIONS">
+      <span class="ver" id="ver"></span>
+    </header>
+
+    <details class="case" id="caseBox">
+      <summary><span>Caso</span><b id="caseSummary">Sin referencia</b></summary>
+      <label>Referencia / diligencias<input id="caseRef" maxlength="120" placeholder="Ej. DP 1234/2026"></label>
+      <label>Investigador (TIP / ID)<input id="investigator" maxlength="120" placeholder="Ej. 123456"></label>
+      <label>Unidad<input id="unit" maxlength="120" placeholder="Ej. Grupo de Ciberinteligencia"></label>
+    </details>
+
+    <section class="card">
+      <div class="card-title">Pestaña actual</div>
+      <div id="ctx" class="ctx">Comprobando…</div>
+      <div class="cover" id="cover" hidden><div class="bar"><i id="coverBar"></i></div><span id="coverTxt"></span></div>
+      <div class="row">
+        <button class="primary" id="start" disabled>Iniciar captura</button>
+        <button class="secondary" id="capture" disabled>Capturar visibles</button>
+      </div>
+      <div class="row">
+        <button class="secondary" id="finish" disabled>Finalizar</button>
+        <button class="ghost" id="restart" disabled>Reiniciar lista</button>
+      </div>
+      <div class="msg" id="msg"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-title">Objetivos capturados <span id="tcount"></span></div>
+      <div id="targets" class="targets"><div class="empty">Aún no hay capturas.</div></div>
+    </section>
+
+    <div class="row big">
+      <button class="primary mag" id="graph">Grafo de relaciones</button>
+      <button class="secondary" id="table">Tabla · Excel</button>
+    </div>
+
+    <details class="settings">
+      <summary>Ajustes y atajos</summary>
+      <label class="chk"><input type="checkbox" id="preserve"> Preservar fotos de perfil (las URL del CDN caducan)</label>
+      <label>Límite de perfiles por lista<input id="maxRecords" type="number" min="100" max="100000" step="100"></label>
+      <p class="hint"><kbd>Alt+Shift+C</kbd> capturar visibles · <kbd>Alt+Shift+R</kbd> mostrar/ocultar panel en Instagram. Se pueden cambiar en <code>chrome://extensions/shortcuts</code>.</p>
+      <button class="secondary" id="diag" style="width:100%;margin-top:8px">Diagnóstico de la pestaña (copiar)</button>
+      <pre id="diagOut" class="diag" hidden></pre>
+      <button class="danger" id="clear">Borrar todos los datos locales</button>
+    </details>
+    <footer>Desplazamiento manual · Solo lo visible · Procesamiento local</footer>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>
