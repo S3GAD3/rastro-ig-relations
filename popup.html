@@ -12,11 +12,18 @@
       <span class="ver" id="ver"></span>
     </header>
 
+    <ol class="steps">
+      <li>Datos del caso</li>
+      <li>Abrir lista en Instagram</li>
+      <li>Capturar desplazando</li>
+    </ol>
+
     <details class="case" id="caseBox">
       <summary><span>Caso</span><b id="caseSummary">Sin referencia</b></summary>
       <label>Referencia / diligencias<input id="caseRef" maxlength="120" placeholder="Ej. DP 1234/2026"></label>
       <label>Investigador (TIP / ID)<input id="investigator" maxlength="120" placeholder="Ej. 123456"></label>
       <label>Unidad<input id="unit" maxlength="120" placeholder="Ej. Grupo de Ciberinteligencia"></label>
+      <label>Observaciones<textarea id="caseNotes" maxlength="500" rows="2" placeholder="Opcional: aparece en el Excel y en el informe"></textarea></label>
     </details>
 
     <section class="card">
@@ -41,14 +48,14 @@
 
     <div class="row big">
       <button class="primary mag" id="graph">Grafo de relaciones</button>
-      <button class="secondary" id="table">Tabla · Excel</button>
+      <button class="secondary" id="table">Tabla · Exportar</button>
     </div>
 
     <details class="settings">
       <summary>Ajustes y atajos</summary>
       <label class="chk"><input type="checkbox" id="preserve"> Preservar fotos de perfil (las URL del CDN caducan)</label>
       <label>Límite de perfiles por lista<input id="maxRecords" type="number" min="100" max="100000" step="100"></label>
-      <p class="hint"><kbd>Alt+Shift+C</kbd> capturar visibles · <kbd>Alt+Shift+R</kbd> mostrar/ocultar panel en Instagram. Se pueden cambiar en <code>chrome://extensions/shortcuts</code>.</p>
+      <p class="hint"><kbd>Alt+Shift+C</kbd> iniciar captura / capturar visibles · <kbd>Alt+Shift+R</kbd> mostrar u ocultar el panel en Instagram. Se pueden cambiar en <code>chrome://extensions/shortcuts</code>.</p>
       <button class="secondary" id="diag" style="width:100%;margin-top:8px">Diagnóstico de la pestaña (copiar)</button>
       <pre id="diagOut" class="diag" hidden></pre>
       <button class="danger" id="clear">Borrar todos los datos locales</button>

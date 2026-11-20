@@ -17,8 +17,12 @@ const st = {
   catOn: { target: true, common: true, mutual: true, follower: true, following: true },
   targetOff: new Set(), minT: 1, verOnly: false, taggedOnly: false, tagSet: new Set(),
   hidden: new Set(), isolate: null, forceShow: new Set(), selected: new Set(), hover: null,
-  path: null, pathFrom: "", pathTo: ""
+  path: null, pathFrom: "", pathTo: "",
+  emph: true,            // destacar coincidencias (recíprocos y comunes) atenuando el resto
+  ego: null              // vista centrada: { id, mode: "mutual"|"common"|"all", set, snapshot, guides }
 };
+const EGO_MODES = { mutual: "Recíprocos (se siguen mutuamente)", common: "Comunes con otros objetivos", all: "Todas sus relaciones" };
+const isCoincident = n => n.isTarget || n.category === "common" || n.mutualCount > 0;
 const targetColor = new Map();
 const imgCache = new Map();
 
@@ -27,7 +31,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   bindUI();
   resize();
   new ResizeObserver(resize).observe($("stage"));
-  if (localStorage.getItem("rir_help_closed")) $("help").hidden = true;
+  try { if (localStorage.getItem("rir_help_closed")) $("help").hidden = true; if (localStorage.getItem("rir_emph") === "0") { st.emph = false; $("emph").checked = false; } } catch { /* almacenamiento no disponible */ }
   await loadData(true);
   requestAnimationFrame(loop);
   handleHash();
@@ -51,10 +55,14 @@ async function loadData(first = false) {
   for (const ed of E) { ed.s.adj.push(ed); ed.t.adj.push(ed); }
   for (const id of [...st.selected]) if (!byId.has(id)) st.selected.delete(id);
   $("emptyGraph").hidden = N.length > 0;
+  if (st.ego) {
+    if (!byId.has(st.ego.id)) exitEgo(false);
+    else { st.ego.set = egoSet(byId.get(st.ego.id), st.ego.mode); }
+  }
 
   let saved = null;
   if (first) {
-    saved = (await chrome.storage.local.get("graph_layout")).graph_layout;
+    saved = DATA.graphLayout;
     if (saved?.pos) for (const [id, [x, y, pin]] of Object.entries(saved.pos)) { const nd = byId.get(id); if (nd) { nd.x = x; nd.y = y; if (pin) { nd.fx = x; nd.fy = y; } } }
     if (saved?.hidden) saved.hidden.forEach(id => byId.has(id) && st.hidden.add(id));
     if (saved?.layout) setLayoutButton(saved.layout);
@@ -62,7 +70,8 @@ async function loadData(first = false) {
   buildSidebar();
   applyFilters(false, false);
   const missing = visN.filter(n => !Number.isFinite(n.x));
-  if (missing.length === visN.length) {           // primera vez: siembra ordenada y relajación
+  if (st.ego) { layoutEgo(); }
+  else if (missing.length === visN.length) {           // primera vez: siembra ordenada y relajación
     layoutCluster(visN);
     if (st.layout === "rings") layoutRings(visN);
     if (st.layout === "force") reheat(0.6);
@@ -80,9 +89,14 @@ let storageTimer = null;
 function onStorageChange(changes, area) {
   if (area !== "local") return;
   const keys = Object.keys(changes);
-  if (keys.some(k => k.startsWith("rows_") || k === "captures" || k === "targets" || k === "notes" || k === "case_meta" || (k.startsWith("av_")))) {
+  // Fotos nuevas: se actualizan en sitio, sin recargar el caso.
+  if (keys.some(k => k.startsWith("av_")) && M) {
+    for (const id of RIR.applyAvatarChanges(changes, M)) imgCache.delete(id);
+    dirty = true;
+  }
+  if (keys.some(k => k.startsWith("rows_") || k === "captures" || k === "targets" || k === "notes" || k === "case_meta")) {
     clearTimeout(storageTimer);
-    storageTimer = setTimeout(() => loadData(false), keys.every(k => k.startsWith("av_") || k === "notes") ? 2500 : 1200);
+    storageTimer = setTimeout(() => loadData(false), keys.every(k => k === "notes") ? 2500 : 1200);
   }
 }
 
@@ -90,6 +104,7 @@ function onStorageChange(changes, area) {
 function visibleTest(nd) {
   const n = nd.n;
   if (st.forceShow.has(nd.id)) return true;
+  if (st.ego) return st.ego.set.has(nd.id) && (nd.id === st.ego.id || (!st.hidden.has(nd.id) && st.catOn[n.category]));
   if (st.hidden.has(nd.id)) return false;
   if (st.isolate && !st.isolate.has(nd.id)) return false;
   if (!st.catOn[n.category]) return false;
@@ -115,12 +130,19 @@ function applyFilters(reheatSim = true, seed = true) {
   if (seed) for (const nd of visN) if (!Number.isFinite(nd.x)) seedNear(nd);
   updateLegendCounts();
   updateStatus();
-  if (reheatSim && st.layout === "force") reheat(0.3);
+  if (reheatSim && st.layout === "force" && !st.ego) reheat(0.3);
   else if (reheatSim) relayout();
   dirty = true;
 }
 
 function radiusOf(nd) {
+  const r = baseRadius(nd);
+  if (st.ego && nd.id === st.ego.id) return Math.max(r, 30);
+  if (st.emph && !st.ego && !isCoincident(nd.n) && !nd.n.tag) return r * 0.75;
+  if (st.emph && nd.n.mutualCount > 0 && !nd.n.isTarget) return r * 1.25;
+  return r;
+}
+function baseRadius(nd) {
   const n = nd.n;
   if (st.sizeBy === "uniform") return n.isTarget ? 16 : 6;
   if (st.sizeBy === "degree") return Math.min(n.isTarget ? 40 : 26, (n.isTarget ? 10 : 4) + 2.2 * Math.sqrt(nd.deg || 0));
@@ -131,6 +153,8 @@ function radiusOf(nd) {
 
 function colorOf(nd) {
   const n = nd.n;
+  // En la vista centrada el color indica la relación con el perfil central.
+  if (st.ego && nd.id !== st.ego.id && nd.egoRel && !n.isTarget) return CATEGORIES[nd.egoRel].color;
   if (st.colorBy === "target") {
     if (n.isTarget) return targetColor.get(nd.id);
     if (n.targetCount >= 2) return CATEGORIES.common.color;
@@ -223,8 +247,116 @@ function layoutRings(nodes) {
   }
 }
 
+/* =================== Vista centrada (ego) =================== */
+// Relación de cada vecino con el perfil central: mutual (⇄), follower (le sigue), following (lo sigue el central).
+function egoSet(center, mode) {
+  const set = new Set([center.id]);
+  for (const nd of N) nd.egoRel = null;
+  for (const ed of center.adj) {
+    const o = ed.s === center ? ed.t : ed.s;
+    const out = ed.e.a === center.id ? ed.e.ab : ed.e.ba, inn = ed.e.a === center.id ? ed.e.ba : ed.e.ab;
+    const rel = out && inn ? "mutual" : inn ? "follower" : "following";
+    if (mode === "mutual" && rel !== "mutual") continue;
+    if (mode === "common" && !(o.n.category === "common" || o.n.isTarget)) continue;
+    o.egoRel = rel;
+    set.add(o.id);
+  }
+  return set;
+}
+
+function enterEgo(id, mode = "all") {
+  const center = byId.get(id); if (!center) return;
+  if (!st.ego) st.ego = { snapshot: new Map(N.map(n => [n.id, [n.x, n.y, n.fx, n.fy]])) };
+  stopSim();
+  Object.assign(st.ego, { id, mode, set: egoSet(center, mode) });
+  st.path = null; st.isolate = null; st.forceShow.clear();
+  st.selected.clear();
+  $("egoMode").value = mode;
+  applyFilters(false);
+  layoutEgo();
+  renderEgoBar(); renderDetails(); updateIsoInfo();
+  fit(true);
+  chrome.runtime.sendMessage({ type: "LOG", action: "vista_centrada", detail: { perfil: center.n.username, modo: mode, perfiles: visN.length - 1 } });
+}
+
+function exitEgo(refresh = true) {
+  if (!st.ego) return;
+  const snap = st.ego.snapshot;
+  st.ego = null;
+  for (const nd of N) {
+    nd.egoRel = null;
+    const p = snap.get(nd.id);
+    if (p) { [nd.x, nd.y, nd.fx, nd.fy] = p; nd.vx = nd.vy = 0; }
+  }
+  if (!refresh) return;
+  applyFilters(false);
+  renderEgoBar(); renderDetails();
+  if (st.layout === "force") reheat(0.05);
+  fit(true);
+}
+
+// Disposición radial: el perfil central en el centro; recíprocos en los anillos interiores,
+// «le siguen» en el semicírculo izquierdo y «sigue» en el derecho.
+function layoutEgo() {
+  const center = byId.get(st.ego.id); if (!center) return;
+  place(center, 0, 0);
+  const others = visN.filter(n => n !== center);
+  const sortFn = (a, b) => (b.n.isTarget - a.n.isTarget) || (b.n.targetCount - a.n.targetCount) || (!!b.n.tag - !!a.n.tag) || a.id.localeCompare(b.id);
+  const groups = { mutual: [], follower: [], following: [] };
+  for (const nd of others) (groups[nd.egoRel] || groups.follower).push(nd);
+  Object.values(groups).forEach(g => g.sort(sortFn));
+  const sp = st.spread, guides = [];
+  const gapOf = list => (2 * Math.max(6, ...list.map(n => n.r)) + 8) * sp;
+  const arcs = (list, R, a0, a1) => {   // reparte en anillos dentro del arco [a0, a1]
+    if (!list.length) return R;
+    const gap = gapOf(list), span = a1 - a0, full = Math.abs(span - Math.PI * 2) < 1e-6;
+    let i = 0;
+    while (i < list.length) {
+      const cap = Math.max(4, Math.floor(span * R / gap));
+      const chunk = list.slice(i, i + cap);
+      chunk.forEach((nd, j) => {
+        const t = full ? j / chunk.length : (chunk.length === 1 ? 0.5 : j / (chunk.length - 1));
+        const a = a0 + span * t;
+        place(nd, Math.cos(a) * R, Math.sin(a) * R);
+      });
+      i += cap; if (i < list.length) R += gap;
+    }
+    return R;
+  };
+  let R = center.r + 70 * sp;
+  if (groups.mutual.length) {
+    const r0 = R;
+    R = arcs(groups.mutual, R, -Math.PI / 2, Math.PI * 1.5);
+    guides.push({ r0, r1: R, label: `⇄ Recíprocos · ${fmt(groups.mutual.length)}`, color: CATEGORIES.mutual.color, a: Math.PI / 2 });
+    R += 70 * sp;
+  }
+  const rf = R;
+  const Rl = arcs(groups.follower, R, Math.PI * 0.58, Math.PI * 1.42);
+  const Rr = arcs(groups.following, R, -Math.PI * 0.42, Math.PI * 0.42);
+  if (groups.follower.length) guides.push({ r0: rf, r1: Rl, label: `← Le siguen · ${fmt(groups.follower.length)}`, color: CATEGORIES.follower.color, a: Math.PI });
+  if (groups.following.length) guides.push({ r0: rf, r1: Rr, label: `Sigue a → · ${fmt(groups.following.length)}`, color: CATEGORIES.following.color, a: 0 });
+  st.ego.guides = guides;
+  dirty = true;
+}
+
+function renderEgoBar() {
+  const bar = $("egoBar");
+  $("stage").classList.toggle("ego-on", !!st.ego);
+  if (!st.ego) { bar.hidden = true; $("egoSel").value = ""; return; }
+  const c = byId.get(st.ego.id), cnt = { mutual: 0, follower: 0, following: 0 };
+  for (const ed of c.adj) { const out = ed.e.a === c.id ? ed.e.ab : ed.e.ba, inn = ed.e.a === c.id ? ed.e.ba : ed.e.ab; cnt[out && inn ? "mutual" : inn ? "follower" : "following"]++; }
+  const commonN = c.adj.filter(ed => { const o = ed.s === c ? ed.t : ed.s; return o.n.category === "common" || o.n.isTarget; }).length;
+  bar.innerHTML = `<span class="ego-who">${avatarHtml(c.n)}<b>@${esc(c.n.username)}</b></span>
+    <div class="seg">${[["mutual", `⇄ Recíprocos <b>${fmt(cnt.mutual)}</b>`], ["common", `Comunes <b>${fmt(commonN)}</b>`], ["all", `Todas <b>${fmt(c.adj.length)}</b>`]].map(([m, l]) => `<button data-ego="${m}" class="${st.ego.mode === m ? "on" : ""}">${l}</button>`).join("")}</div>
+    <span class="ego-legend"><i class="dot" style="background:${CATEGORIES.mutual.color}"></i>se siguen mutuamente <i class="dot" style="background:${CATEGORIES.follower.color}"></i>le sigue <i class="dot" style="background:${CATEGORIES.following.color}"></i>lo sigue</span>
+    <button data-ego="exit" class="ghost" title="Salir de la vista centrada (Esc)">✕ Salir</button>`;
+  bar.hidden = false;
+  if ($("egoSel").querySelector(`option[value="${CSS.escape(c.id)}"]`)) $("egoSel").value = c.id;
+}
+
 function relayout() {
   stopSim();
+  if (st.ego) { layoutEgo(); return; }
   if (st.layout === "cluster") layoutCluster(visN);
   else if (st.layout === "rings") layoutRings(visN);
   else { layoutCluster(visN); reheat(0.7); }
@@ -232,7 +364,7 @@ function relayout() {
 }
 
 /* =================== Simulación de fuerzas (Barnes-Hut) =================== */
-function reheat(a) { if (st.layout !== "force") return; st.alpha = Math.max(st.alpha, a); st.running = !st.paused; updateSimButton(); }
+function reheat(a) { if (st.layout !== "force" || st.ego) return; st.alpha = Math.max(st.alpha, a); st.running = !st.paused; updateSimButton(); }
 function stopSim() { st.running = false; st.alpha = 0; updateSimButton(); }
 
 let qStack = [];
@@ -363,6 +495,15 @@ function draw(c, w, h, dpr, v, opts = {}) {
   const { focus, edges: fEdges } = opts.noFocus ? { focus: null, edges: null } : focusSets();
   c.setTransform(dpr * k, 0, 0, dpr * k, dpr * v.x, dpr * v.y);
 
+  // Guías de la vista centrada (bandas por tipo de relación)
+  if (st.ego?.guides) {
+    const ctr = byId.get(st.ego.id);
+    for (const g of st.ego.guides) {
+      c.beginPath(); c.arc(ctr.x, ctr.y, (g.r0 + g.r1) / 2, 0, Math.PI * 2);
+      c.strokeStyle = hexA(g.color, 0.07); c.lineWidth = Math.max(g.r1 - g.r0 + 24, 24); c.stroke();
+    }
+  }
+
   // Aristas
   if (st.edgesOn) {
     const lw = 1 / k;
@@ -405,19 +546,31 @@ function draw(c, w, h, dpr, v, opts = {}) {
     const dim = focus && !focus.has(nd.id);
     const decorated = nd.n.isTarget || nd.n.tag || st.selected.has(nd.id) || nd.fx != null || (st.photos && nd.n.avatar && nd.r * k >= 9) || nd === st.hover;
     if (decorated && !dim) { special.push(nd); continue; }
-    const key = (dim ? "d" : "") + nd.color;
+    const soft = !dim && st.emph && !st.ego && !isCoincident(nd.n);
+    const key = (dim ? "d" : soft ? "s" : "n") + nd.color;
     (plain.get(key) || plain.set(key, []).get(key)).push(nd);
   }
   for (const [key, list] of plain) {
-    const dim = key[0] === "d";
-    c.globalAlpha = dim ? 0.13 : 0.95;
-    c.fillStyle = dim ? key.slice(1) : key;
+    const mode = key[0];
+    c.globalAlpha = mode === "d" ? 0.13 : mode === "s" ? 0.42 : 0.95;
+    c.fillStyle = key.slice(1);
     c.beginPath();
     for (const nd of list) { c.moveTo(nd.x + nd.r, nd.y); c.arc(nd.x, nd.y, nd.r, 0, Math.PI * 2); }
     c.fill();
     // decoraciones atenuadas (etiqueta) en nodos atenuados
   }
   c.globalAlpha = 1;
+  // Anillos de coincidencia: cian = recíproco con algún objetivo; ámbar = común a varios objetivos
+  if (st.emph) {
+    const ringM = [], ringC = [];
+    for (const [key, list] of plain) if (key[0] === "n") for (const nd of list) { if (nd.n.mutualCount > 0 && nd.n.category !== "mutual") ringM.push(nd); else if (nd.n.category === "common") ringC.push(nd); }
+    for (const [list, color] of [[ringM, CATEGORIES.mutual.color], [ringC, "rgba(255,194,51,0.55)"]]) {
+      if (!list.length) continue;
+      c.beginPath();
+      for (const nd of list) { const rr = nd.r + Math.max(1.6 / k, nd.r * 0.28); c.moveTo(nd.x + rr, nd.y); c.arc(nd.x, nd.y, rr, 0, Math.PI * 2); }
+      c.strokeStyle = color; c.lineWidth = Math.max(1.2 / k, 0.15 * 6); c.stroke();
+    }
+  }
   special.sort((a, b) => (a.n.isTarget - b.n.isTarget) || (st.selected.has(a.id) - st.selected.has(b.id)));
   for (const nd of special) drawNode(c, nd, k);
 
@@ -430,6 +583,16 @@ function draw(c, w, h, dpr, v, opts = {}) {
 
   // Etiquetas (en coordenadas de pantalla)
   c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (st.ego?.guides) {
+    const ctr = byId.get(st.ego.id);
+    c.font = `700 ${12 * (opts.labelScale || 1)}px "Segoe UI", Arial, sans-serif`; c.textAlign = "center"; c.textBaseline = "middle"; c.lineJoin = "round";
+    for (const g of st.ego.guides) {
+      const rr = g.r1 + 34 * st.spread;
+      const gx = (ctr.x + Math.cos(g.a) * rr) * k + v.x, gy = (ctr.y + Math.sin(g.a) * rr) * k + v.y;
+      c.lineWidth = 4; c.strokeStyle = "rgba(0,8,40,0.9)"; c.strokeText(g.label, gx, gy);
+      c.fillStyle = g.color; c.fillText(g.label, gx, gy);
+    }
+  }
   drawLabels(c, w, h, v, focus, inView, opts.labelScale || 1);
 }
 
@@ -446,6 +609,7 @@ function drawNode(c, nd, k) {
     c.save(); c.beginPath(); c.arc(x, y, r * 0.86, 0, Math.PI * 2); c.clip();
     c.drawImage(im, x - r * .86, y - r * .86, r * 1.72, r * 1.72); c.restore();
   }
+  if (st.emph && !n.isTarget && n.mutualCount > 0 && n.category !== "mutual") { c.beginPath(); c.arc(x, y, r + Math.max(1.6 / k, r * .28), 0, Math.PI * 2); c.strokeStyle = CATEGORIES.mutual.color; c.lineWidth = Math.max(1.2 / k, r * .1); c.stroke(); }
   if (n.tag && TAGS[n.tag]) { c.beginPath(); c.arc(x, y, r + Math.max(2 / k, r * .18), 0, Math.PI * 2); c.strokeStyle = TAGS[n.tag].color; c.lineWidth = Math.max(2.5 / k, r * .22); c.stroke(); }
   if (st.selected.has(nd.id) || nd === st.hover) { c.beginPath(); c.arc(x, y, r + Math.max(5 / k, r * .4), 0, Math.PI * 2); c.strokeStyle = st.selected.has(nd.id) ? "#ffffff" : "rgba(255,255,255,.6)"; c.lineWidth = 2 / k; c.stroke(); }
   if (nd.fx != null) { c.beginPath(); c.arc(x + r * .75, y - r * .75, Math.max(2.5 / k, r * .22), 0, Math.PI * 2); c.fillStyle = "#fff"; c.fill(); }
@@ -464,9 +628,11 @@ function drawLabels(c, w, h, v, focus, inView, scale) {
     else if (focus && focus.has(nd.id) && focus.size < 80) pri = 70;
     else if (focus) continue;
     else if (st.labels === "all") pri = 10 + sr;
+    else if (st.ego && st.labels !== "key" && visN.length <= 600) pri = 30 + (n.category === "common" ? 10 : 0) + (nd.egoRel === "mutual" ? 5 : 0);
     else if (st.labels === "key") pri = n.category === "common" || n.tag ? 50 + n.targetCount : -1;
     else if (n.tag && k > 0.25) pri = 60;
     else if (n.category === "common" && k > 0.35) pri = 40 + n.targetCount;
+    else if (st.emph && n.mutualCount > 0 && k > 0.6) pri = 35;
     else if (k > 1.3 && sr > 5) pri = 10 + sr;
     if (pri >= 0) cand.push([pri, nd]);
   }
@@ -488,7 +654,7 @@ function drawLabels(c, w, h, v, focus, inView, scale) {
     if (clash) continue;
     for (let gx = x0; gx <= x1; gx++) for (let gy = y0; gy <= y1; gy++) grid.add(gx + ":" + gy);
     c.lineWidth = 3.5 * scale; c.strokeStyle = "rgba(0,8,40,0.92)"; c.strokeText(text, sx, sy);
-    c.fillStyle = big ? "#ffffff" : nd.n.tag ? TAGS[nd.n.tag].color : (st.selected.has(nd.id) ? "#ffffff" : "#d6e4ff");
+    c.fillStyle = big ? "#ffffff" : nd.n.tag ? TAGS[nd.n.tag].color : (st.selected.has(nd.id) ? "#ffffff" : nd.n.mutualCount > 0 && st.emph ? "#9ff6ff" : nd.n.category === "common" && st.emph ? "#ffe39a" : "#d6e4ff");
     c.fillText(text, sx, sy);
     drawn++;
   }
@@ -596,6 +762,7 @@ function selectNode(nd, additive = false) {
 }
 function focusNode(id, select = true) {
   const nd = byId.get(id); if (!nd) return;
+  if (st.ego && !st.ego.set.has(id)) exitEgo();
   if (!nd.vis) { st.forceShow.add(id); applyFilters(false); RIR.toast(`@${esc(nd.n.username)} estaba oculto por los filtros; se muestra temporalmente.`); }
   if (select) { st.selected.clear(); st.selected.add(id); st.path = null; renderDetails(); }
   centerOn(nd); dirty = true;
@@ -621,11 +788,12 @@ function showCtx(nd, sx, sy) {
   if (nd) {
     html += `<div class="hd">${sel.length > 1 ? `${fmt(sel.length)} perfiles seleccionados` : "@" + esc(nd.n.username)}</div>`;
     if (sel.length <= 1) html += `<button data-c="open">Abrir en Instagram <kbd>doble clic</kbd></button><button data-c="copy">Copiar username</button><button data-c="copyurl">Copiar URL del perfil</button><hr>`;
+    if (sel.length <= 1) html += `<button data-c="ego:all">◎ Centrar vista en este perfil <kbd>E</kbd></button><button data-c="ego:mutual">◎ Solo sus recíprocos (coincidentes) <kbd>R</kbd></button>${nd.n.isTarget && M.targetIds.length > 1 ? `<button data-c="ego:common">◎ Solo comunes con otros objetivos</button>` : ""}<hr>`;
     html += `<button data-c="neigh">Seleccionar vecindario</button><button data-c="isolate">Aislar vecindario <kbd>N</kbd></button>${st.isolate ? `<button data-c="expand">Expandir vecinos en la vista aislada</button>` : ""}<button data-c="pin">${nd.fx != null ? "Soltar" : "Fijar"} posición <kbd>P</kbd></button><button data-c="hide">Ocultar <kbd>H</kbd></button><button data-c="hideOthers">Ocultar todo lo demás</button><hr>`;
     html += TAG_KEYS.map((t, i) => `<button data-c="tag:${t}"><span><i class="dot" style="background:${TAGS[t].color}"></i> ${TAGS[t].label}</span><kbd>${i + 1}</kbd></button>`).join("") + `<button data-c="tag:">Quitar etiqueta <kbd>0</kbd></button>`;
     if (sel.length <= 1) html += `<hr><button data-c="pathFrom">Ruta: marcar como origen</button><button data-c="pathTo">Ruta: calcular hasta aquí</button>`;
   } else {
-    html += `<button data-c="fit">Encajar todo <kbd>F</kbd></button><button data-c="selAll">Seleccionar todos los visibles</button><button data-c="toggleSim">${st.paused || !st.running ? "Reanudar" : "Pausar"} disposición <kbd>Espacio</kbd></button><button data-c="unpinAll">Soltar todos los fijados</button>${st.hidden.size ? `<button data-c="unhide">Mostrar ${fmt(st.hidden.size)} ocultos</button>` : ""}${st.isolate ? `<button data-c="unisolate">Salir de la vista aislada</button>` : ""}<hr><button data-c="png">Exportar imagen PNG</button>`;
+    html += `<button data-c="fit">Encajar todo <kbd>F</kbd></button><button data-c="selAll">Seleccionar todos los visibles</button><button data-c="toggleSim">${st.paused || !st.running ? "Reanudar" : "Pausar"} disposición <kbd>Espacio</kbd></button><button data-c="unpinAll">Soltar todos los fijados</button>${st.hidden.size ? `<button data-c="unhide">Mostrar ${fmt(st.hidden.size)} ocultos</button>` : ""}${st.isolate ? `<button data-c="unisolate">Salir de la vista aislada</button>` : ""}${st.ego ? `<button data-c="unego">Salir de la vista centrada <kbd>Esc</kbd></button>` : ""}<hr><button data-c="png">Exportar imagen PNG</button><button data-c="report">Informe HTML de la vista</button>`;
   }
   m.innerHTML = html; m.hidden = false;
   m.style.left = Math.min(W - m.offsetWidth - 6, sx) + "px"; m.style.top = Math.min(H - m.offsetHeight - 6, sy) + "px";
@@ -658,12 +826,16 @@ async function command(c, nd) {
   else if (c === "toggleSim") toggleSim();
   else if (c === "unpinAll") { N.forEach(n => { n.fx = n.fy = null; }); reheat(0.2); autoSave(); }
   else if (c === "unhide") { st.hidden.clear(); st.forceShow.clear(); applyFilters(); updateHiddenInfo(); autoSave(); }
-  else if (c === "unisolate") { st.isolate = null; applyFilters(); updateIsoInfo(); }
+  else if (c === "unisolate") { st.isolate = null; applyFilters(); updateIsoInfo(); setTimeout(() => fit(), 30); }
   else if (c === "png") exportPng(false);
+  else if (c === "report") doExport("report");
+  else if (c.startsWith("ego:") && nd) enterEgo(nd.id, c.slice(4));
+  else if (c === "unego") exitEgo();
   dirty = true;
 }
 
 function isolate(list) {
+  if (st.ego) exitEgo(false);
   const set = new Set();
   for (const t of list) { set.add(t.id); for (const ed of t.adj) { set.add(ed.s.id); set.add(ed.t.id); } }
   st.isolate = set; applyFilters(); updateIsoInfo();
@@ -708,9 +880,12 @@ function buildSidebar() {
   $("targetList").innerHTML = M.targetIds.map(id => {
     const n = M.nodes.get(id), col = targetColor.get(id), t = DATA.targets[id] || {};
     const cf = DATA.captures[`${id}|followers`], cg = DATA.captures[`${id}|following`];
-    return `<div class="ti ${st.targetOff.has(id) ? "off" : ""}" data-t="${esc(id)}">${n.avatar ? `<img src="${n.avatar}" style="border-color:${col}" alt="">` : `<span class="ph" style="border-color:${col};color:${col}">${esc(n.username[0].toUpperCase())}</span>`}<div class="nm" data-focus="${esc(id)}"><b>@${esc(n.username)}</b><small>Sgd ${cf ? fmt(cf.count) : "—"}${t.followersDeclared ? "/" + fmt(t.followersDeclared) : ""} · Sig ${cg ? fmt(cg.count) : "—"}${t.followingDeclared ? "/" + fmt(t.followingDeclared) : ""}</small></div><input type="checkbox" ${st.targetOff.has(id) ? "" : "checked"} title="Mostrar/ocultar este objetivo y sus relaciones"></div>`;
+    return `<div class="ti ${st.targetOff.has(id) ? "off" : ""}" data-t="${esc(id)}">${n.avatar ? `<img src="${n.avatar}" style="border-color:${col}" alt="">` : `<span class="ph" style="border-color:${col};color:${col}">${esc(n.username[0].toUpperCase())}</span>`}<div class="nm" data-focus="${esc(id)}"><b>@${esc(n.username)}</b><small>Sgd ${cf ? fmt(cf.count) : "—"}${t.followersDeclared ? "/" + fmt(t.followersDeclared) : ""} · Sig ${cg ? fmt(cg.count) : "—"}${t.followingDeclared ? "/" + fmt(t.followingDeclared) : ""}</small></div><button class="egob" data-egot="${esc(id)}" title="Vista centrada en @${esc(n.username)}">◎</button><input type="checkbox" ${st.targetOff.has(id) ? "" : "checked"} title="Mostrar/ocultar este objetivo y sus relaciones"></div>`;
   }).join("") || `<div style="color:#9db3e6;font-size:12px">Sin objetivos capturados.</div>`;
-  const maxT = Math.max(1, ...[...M.nodes.values()].map(n => n.targetCount));
+  const cur = st.ego?.id || $("egoSel").value;
+  $("egoSel").innerHTML = `<option value="">— Elige el perfil investigado —</option>` + M.targetIds.map(id => `<option value="${esc(id)}">@${esc(M.nodes.get(id).username)}</option>`).join("");
+  if (cur && M.targetIds.includes(cur)) $("egoSel").value = cur;
+  let maxT = 1; for (const n of M.nodes.values()) if (n.targetCount > maxT) maxT = n.targetCount;
   $("minT").max = maxT; if (st.minT > maxT) st.minT = 1; $("minT").value = st.minT; $("minTVal").textContent = st.minT;
   $("minT").disabled = maxT < 2;
   buildTagFilter();
@@ -725,7 +900,7 @@ function updateLegendCounts() {
 function updateHiddenInfo() { $("hiddenInfo").hidden = !st.hidden.size; $("hiddenTxt").textContent = `${fmt(st.hidden.size)} perfiles ocultos manualmente`; }
 function updateIsoInfo() { $("isoInfo").hidden = !st.isolate; $("isoCount").textContent = st.isolate ? fmt(visN.length) : ""; }
 function updateStatus() {
-  $("status").innerHTML = `<b>${fmt(visN.length)}</b> perfiles · <b>${fmt(visE.length)}</b> relaciones visibles · zoom ${view.k.toFixed(2)}× · ${st.layout === "force" ? (st.running && !st.paused ? "disposición en curso…" : "disposición estable") : st.layout === "cluster" ? "agrupada" : "anillos"}${st.selected.size ? ` · <b>${fmt(st.selected.size)}</b> seleccionados` : ""}`;
+  $("status").innerHTML = `<b>${fmt(visN.length)}</b> perfiles · <b>${fmt(visE.length)}</b> relaciones visibles · zoom ${view.k.toFixed(2)}× · ${st.ego ? `vista centrada en @${esc(byId.get(st.ego.id)?.n.username || "")}` : st.layout === "force" ? (st.running && !st.paused ? "disposición en curso…" : "disposición estable") : st.layout === "cluster" ? "agrupada" : "anillos"}${st.selected.size ? ` · <b>${fmt(st.selected.size)}</b> seleccionados` : ""}`;
 }
 function updateSimButton() { $("simToggle").textContent = st.running && !st.paused ? "⏸ Pausar" : "▶ Animar"; $("simToggle").disabled = st.layout !== "force"; }
 function toggleSim() { if (st.layout !== "force") return; if (st.running && !st.paused) { st.paused = true; } else { st.paused = false; reheat(Math.max(st.alpha, 0.3)); } updateSimButton(); }
@@ -738,6 +913,7 @@ function renderDetails() {
   if (st.path) box.innerHTML = pathPanel();
   else if (sel.length === 1) box.innerHTML = nodePanel(sel[0]);
   else if (sel.length > 1) box.innerHTML = multiPanel(sel);
+  else if (st.ego) box.innerHTML = egoPanel();
   else box.innerHTML = analysisPanel();
   updateStatus();
 }
@@ -756,7 +932,7 @@ function nodePanel(nd) {
       <small>${esc(n.displayName || "Sin nombre visible")}</small>
       <span><span class="pill" style="color:${cat.color}">${cat.label}</span></span></div>
     <div class="kv"><span>Objetivos conectados</span><b>${n.isTarget ? "— (objetivo)" : n.targetCount}</b><span>Conexiones (grado)</span><b>${fmt(n.degree)}</b><span>Primera captura</span><b>${esc(fmtDate(n.firstSeen) || "—")}</b>${!n.isTarget ? `<span>Fuente</span><b style="font-weight:400">${srcs}</b>` : ""}${n.isTarget && DATA.targets[nd.id] ? targetKv(nd.id) : ""}</div>
-    <div class="btns"><button class="pri" data-d="open">Abrir en Instagram</button><button data-d="center">Centrar</button><button data-d="isolate">Aislar vecindario</button><button data-d="pin">${nd.fx != null ? "Soltar" : "Fijar"}</button><button data-d="hide">Ocultar</button><button data-d="pathFrom">${st.pathFrom === nd.id ? "✓ Origen de ruta" : "Origen de ruta"}</button>${st.pathFrom && st.pathFrom !== nd.id ? `<button class="full mag" data-d="pathTo">Ruta desde @${esc(byId.get(st.pathFrom)?.n.username || "")} hasta aquí</button>` : ""}</div>
+    <div class="btns"><button class="pri" data-d="open">Abrir en Instagram</button><button data-d="center">Centrar</button><button class="mag" data-d="egoAll" title="Este perfil en el centro con todas sus relaciones (E)">◎ Vista centrada</button><button class="mag" data-d="egoMutual" title="Solo los perfiles que le siguen y a los que sigue a la vez (R)">◎ Recíprocos${nd.n.isTarget ? ` (${fmt(M.targetStats.get(nd.id)?.mutual || 0)})` : ""}</button><button data-d="isolate">Aislar vecindario</button><button data-d="pin">${nd.fx != null ? "Soltar" : "Fijar"}</button><button data-d="hide">Ocultar</button><button data-d="pathFrom">${st.pathFrom === nd.id ? "✓ Origen de ruta" : "Origen de ruta"}</button>${st.pathFrom && st.pathFrom !== nd.id ? `<button class="full mag" data-d="pathTo">Ruta desde @${esc(byId.get(st.pathFrom)?.n.username || "")} hasta aquí</button>` : ""}</div>
     <div class="sec-title">Etiqueta</div>
     <select id="dTag">${Object.entries(TAGS).map(([k, t]) => `<option value="${k}" ${n.tag === k ? "selected" : ""}>${t.label}</option>`).join("")}</select>
     <div class="sec-title">Nota del investigador</div>
@@ -805,12 +981,33 @@ function analysisPanel() {
   if (!N.length) return `<div class="d-card"><div class="sec-title">Análisis</div><div style="color:#9db3e6">Sin datos todavía.</div></div>`;
   return `<div class="d-card"><div class="sec-title">Resumen del caso</div>
     <div class="stats"><div><b>${fmt(M.targetIds.length)}</b><small>Objetivos</small></div><div><b>${fmt(all.length - M.targetIds.length)}</b><small>Perfiles relacionados</small></div><div><b style="color:#FFC233">${fmt(commons.length)}</b><small>Comunes a ≥2 objetivos</small></div><div><b style="color:#00ECFA">${fmt(mutual)}</b><small>Recíprocos</small></div></div></div>
+  <div class="d-card"><div class="sec-title">Coincidencias por objetivo</div>
+    <div style="font-size:11px;color:#9db3e6">⇄ Recíprocos: perfiles que el objetivo sigue y que a la vez le siguen. ◆ Comunes: compartidos con otros objetivos. Pulsa para verlos con el objetivo en el centro.</div>
+    <div class="egoList">${M.targetIds.map(id => { const n = M.nodes.get(id), s = M.targetStats.get(id) || {}; return `<div class="egoRow"><span class="nm" data-focus="${esc(id)}"><i class="dot" style="background:${targetColor.get(id)}"></i>@${esc(n.username)}</span><button data-d="egoT" data-id="${esc(id)}" data-mode="mutual" title="Recíprocos">⇄ ${fmt(s.mutual)}</button>${M.targetIds.length > 1 ? `<button data-d="egoT" data-id="${esc(id)}" data-mode="common" title="Comunes con otros objetivos">◆ ${fmt(s.common)}</button>` : ""}<button data-d="egoT" data-id="${esc(id)}" data-mode="all" title="Todas sus relaciones">◎</button></div>`; }).join("")}</div>
+    ${M.targetIds.length > 1 && commons.length ? `<button data-d="onlyCommon">Mostrar solo perfiles comunes (≥2 objetivos)</button>` : ""}</div>
   ${M.targetIds.length > 1 ? `<div class="d-card"><div class="sec-title">Vínculos directos entre objetivos (${tt.length})</div>${tt.length ? `<div class="rels">${tt.map(ed => `<div class="relrow" data-sel2="${esc(ed.s.id)},${esc(ed.t.id)}"><b>@${esc(ed.s.n.username)}</b><span class="arrow">${ed.e.mutual ? "⇄" : (ed.e.a === ed.s.id ? (ed.e.ab ? "→" : "←") : (ed.e.ab ? "←" : "→"))}</span><b>@${esc(ed.t.n.username)}</b></div>`).join("")}</div>` : `<div style="color:#9db3e6;font-size:12px">Ningún objetivo aparece en las listas capturadas de otro objetivo.</div>`}</div>` : ""}
   ${commons.length ? `<div class="d-card"><div class="sec-title">Perfiles comunes · prioridad de análisis</div><div class="list">${commons.slice(0, 150).map(liHtml).join("")}</div>${commons.length > 150 ? `<small style="color:#9db3e6">… ${fmt(commons.length - 150)} más</small>` : ""}</div>` : (M.targetIds.length === 1 ? `<div class="d-card"><div class="sec-title">Siguiente paso</div><div style="font-size:12px;color:#cfe0ff">Para descubrir perfiles en común, captura también las listas de otros perfiles de interés (por ejemplo, recíprocos o perfiles etiquetados). Se fusionan automáticamente en este grafo.</div></div>` : "")}
   ${tagged.length ? `<div class="d-card"><div class="sec-title">Etiquetados / con nota (${fmt(tagged.length)})</div><div class="list">${tagged.slice(0, 150).map(liHtml).join("")}</div></div>` : ""}
   <div class="d-card path"><div class="sec-title">Ruta más corta entre dos perfiles</div>
     <div class="row"><input id="pFrom" list="usersDL" placeholder="Origen" value="${esc(byId.get(st.pathFrom)?.n.username || "")}"><input id="pTo" list="usersDL" placeholder="Destino" value="${esc(byId.get(st.pathTo)?.n.username || "")}"></div>
     <button data-d="pathGo" class="pri">Calcular ruta</button><datalist id="usersDL">${N.length < 20000 ? N.map(nd => `<option value="${esc(nd.n.username)}">`).join("") : ""}</datalist></div>`;
+}
+
+function egoPanel() {
+  const c = byId.get(st.ego.id);
+  const vis = visN.filter(n => n !== c);
+  const grp = rel => vis.filter(n => n.egoRel === rel).sort((a, b) => (b.n.isTarget - a.n.isTarget) || b.n.targetCount - a.n.targetCount || (!!b.n.tag - !!a.n.tag) || a.id.localeCompare(b.id));
+  const sec = (rel, title, color) => {
+    const list = grp(rel);
+    if (!list.length) return "";
+    return `<div class="d-card"><div class="sec-title" style="color:${color}">${title} (${fmt(list.length)})</div><button data-d="egoSelect" data-rel="${rel}">Seleccionar estos ${fmt(list.length)}</button><div class="list">${list.slice(0, 300).map(liHtml).join("")}</div>${list.length > 300 ? `<small style="color:#9db3e6">… ${fmt(list.length - 300)} más</small>` : ""}</div>`;
+  };
+  const commons = vis.filter(n => n.n.category === "common").length;
+  return `<div class="d-card"><div class="sec-title">Vista centrada</div>
+    <div class="d-head">${avatarHtml(c.n)}<div class="u">@${esc(c.n.username)}</div><small>${esc(c.n.displayName || "")}</small><span><span class="pill" style="color:${CATEGORIES[c.n.category].color}">${CATEGORIES[c.n.category].label}</span></span></div>
+    <div style="font-size:12px;color:#cfe0ff">${esc(EGO_MODES[st.ego.mode])} · <b>${fmt(vis.length)}</b> perfiles${commons ? ` · <b style="color:#FFC233">${fmt(commons)}</b> comunes con otros objetivos` : ""}</div>
+    <div class="btns"><button data-d="egoSelect">Seleccionar todos</button><button data-d="egoExit">✕ Salir</button><button class="pri full" data-d="egoExport" data-kind="report">Informe HTML de esta vista</button><button data-d="egoExport" data-kind="xlsx">Excel de la vista</button><button data-d="egoExport" data-kind="zip">Paquete ZIP</button></div></div>
+    ${sec("mutual", "⇄ Recíprocos · se siguen mutuamente", CATEGORIES.mutual.color)}${sec("follower", "← Le siguen (solo seguidores)", CATEGORIES.follower.color)}${sec("following", "Sigue a → (solo seguidos)", CATEGORIES.following.color)}`;
 }
 
 function pathPanel() {
@@ -830,6 +1027,13 @@ $("details").addEventListener("click", async e => {
   switch (b.dataset.d) {
     case "open": openProfile(nd); break;
     case "center": centerOn(nd); break;
+    case "egoAll": enterEgo(nd.id, "all"); break;
+    case "egoMutual": enterEgo(nd.id, "mutual"); break;
+    case "egoT": enterEgo(b.dataset.id, b.dataset.mode || "mutual"); break;
+    case "egoExit": exitEgo(); break;
+    case "onlyCommon": st.minT = 2; $("minT").value = 2; $("minTVal").textContent = 2; applyFilters(); setTimeout(() => fit(), 30); break;
+    case "egoSelect": st.selected = new Set([...st.ego.set].filter(id => id !== st.ego.id && byId.get(id)?.vis && (!b.dataset.rel || byId.get(id).egoRel === b.dataset.rel))); renderDetails(); break;
+    case "egoExport": doExport(b.dataset.kind); break;
     case "isolate": case "isolateSel": isolate(sel); break;
     case "pin": case "pinSel": command("pin", nd); renderDetails(); break;
     case "hide": case "hideSel": hideNodes(sel); break;
@@ -837,7 +1041,7 @@ $("details").addEventListener("click", async e => {
     case "pathFrom": st.pathFrom = nd.id; renderDetails(); break;
     case "pathTo": findPath(st.pathFrom, nd.id); break;
     case "selCommon": { let common = null; for (const n of sel) { const s = new Set(n.adj.map(ed => (ed.s === n ? ed.t : ed.s).id)); common = common ? new Set([...common].filter(x => s.has(x))) : s; } st.selected = common; renderDetails(); break; }
-    case "tableSel": location.href = `results.html?q=${encodeURIComponent(sel.length === 1 ? nd.n.username : "")}`; break;
+    case "tableSel": location.href = `results.html?ids=${encodeURIComponent(sel.slice(0, 2000).map(n => n.id).join(","))}`; break;
     case "csvSel": RIR.exportBlob(RIR.buildNodesCsv(sel.map(n => n.n)), `${RIR.filePrefix(DATA.caseMeta)}_seleccion.csv`, { tipo: "csv_seleccion_grafo", perfiles: sel.length }); break;
     case "pathGo": {
       const find = v => { v = v.trim().replace(/^@/, "").toLowerCase(); return byId.has(v) ? v : ""; };
@@ -885,28 +1089,32 @@ $("search").addEventListener("blur", () => setTimeout(() => { $("sresults").hidd
 function bindUI() {
   $("legend").addEventListener("click", e => { const it = e.target.closest("[data-cat]"); if (!it) return; const k = it.dataset.cat; st.catOn[k] = !st.catOn[k]; it.classList.toggle("off", !st.catOn[k]); applyFilters(); });
   $("legend").addEventListener("dblclick", e => { const it = e.target.closest("[data-cat]"); if (!it) return; for (const k of Object.keys(st.catOn)) st.catOn[k] = k === it.dataset.cat || k === "target"; buildSidebar(); applyFilters(); });
-  $("targetList").addEventListener("change", e => { const id = e.target.closest("[data-t]").dataset.t; e.target.checked ? st.targetOff.delete(id) : st.targetOff.add(id); e.target.closest(".ti").classList.toggle("off", !e.target.checked); applyFilters(); });
-  $("targetList").addEventListener("click", e => { const f = e.target.closest("[data-focus]"); if (f) focusNode(f.dataset.focus); });
+  $("targetList").addEventListener("change", e => { if (e.target.type !== "checkbox") return; const id = e.target.closest("[data-t]").dataset.t; e.target.checked ? st.targetOff.delete(id) : st.targetOff.add(id); e.target.closest(".ti").classList.toggle("off", !e.target.checked); applyFilters(); });
+  $("targetList").addEventListener("click", e => { const eb = e.target.closest("[data-egot]"); if (eb) { enterEgo(eb.dataset.egot, $("egoMode").value || "mutual"); return; } const f = e.target.closest("[data-focus]"); if (f) focusNode(f.dataset.focus); });
   $("minT").addEventListener("input", e => { st.minT = Number(e.target.value); $("minTVal").textContent = st.minT; applyFilters(); });
   $("fVer").addEventListener("change", e => { st.verOnly = e.target.checked; applyFilters(); });
   $("fTagged").addEventListener("change", e => { st.taggedOnly = e.target.checked; applyFilters(); });
   $("tagFilter").addEventListener("click", e => { const p = e.target.closest("[data-tag]"); if (!p) return; const t = p.dataset.tag; st.tagSet.has(t) ? st.tagSet.delete(t) : st.tagSet.add(t); p.classList.toggle("on"); applyFilters(); });
   $("unhide").onclick = () => command("unhide");
   $("unisolate").onclick = () => command("unisolate");
-  $("layoutSeg").addEventListener("click", e => { const b = e.target.closest("[data-layout]"); if (!b) return; setLayoutButton(b.dataset.layout); relayout(); setTimeout(() => fit(), 30); autoSave(); });
+  $("layoutSeg").addEventListener("click", e => { const b = e.target.closest("[data-layout]"); if (!b) return; if (st.ego) exitEgo(false); setLayoutButton(b.dataset.layout); relayout(); setTimeout(() => fit(), 30); autoSave(); });
   $("spread").addEventListener("input", e => { st.spread = Number(e.target.value); $("spreadVal").textContent = st.spread.toFixed(1); });
   $("spread").addEventListener("change", () => { if (st.layout === "force") reheat(0.5); else { relayout(); fit(); } });
   $("simToggle").onclick = toggleSim;
-  $("relayout").onclick = () => { N.forEach(n => { n.fx = n.fy = null; }); relayout(); setTimeout(() => fit(), 30); };
+  $("relayout").onclick = () => { if (st.ego) { layoutEgo(); fit(); return; } N.forEach(n => { n.fx = n.fy = null; }); relayout(); setTimeout(() => fit(), 30); };
   $("saveLayout").onclick = async () => { await saveLayout(); RIR.toast("Disposición guardada. Se restaurará al volver a abrir el grafo."); };
   $("labels").onchange = e => { st.labels = e.target.value; dirty = true; };
   $("sizeBy").onchange = e => { st.sizeBy = e.target.value; applyFilters(false); };
   $("colorBy").onchange = e => { st.colorBy = e.target.value; applyFilters(false); };
   $("photos").onchange = e => { st.photos = e.target.checked; dirty = true; };
+  $("emph").onchange = e => { st.emph = e.target.checked; try { localStorage.setItem("rir_emph", st.emph ? "1" : "0"); } catch { /* sin almacenamiento */ } applyFilters(false); };
+  $("egoSel").onchange = e => { if (e.target.value) enterEgo(e.target.value, $("egoMode").value); else exitEgo(); };
+  $("egoMode").onchange = e => { if (st.ego) enterEgo(st.ego.id, e.target.value); else if ($("egoSel").value) enterEgo($("egoSel").value, e.target.value); };
+  $("egoBar").addEventListener("click", e => { const b = e.target.closest("[data-ego]"); if (!b) return; if (b.dataset.ego === "exit") exitEgo(); else { $("egoMode").value = b.dataset.ego; enterEgo(st.ego.id, b.dataset.ego); } });
   $("arrows").onchange = e => { st.arrows = e.target.checked; dirty = true; };
   $("edgesOn").onchange = e => { st.edgesOn = e.target.checked; dirty = true; };
   $("zin").onclick = () => zoomBy(1.4); $("zout").onclick = () => zoomBy(1 / 1.4); $("zfit").onclick = () => fit();
-  $("helpClose").onclick = () => { $("help").hidden = true; localStorage.setItem("rir_help_closed", "1"); };
+  $("helpClose").onclick = () => { $("help").hidden = true; try { localStorage.setItem("rir_help_closed", "1"); } catch { /* sin almacenamiento */ } };
   $("reload").onclick = () => loadData(false);
   const menu = $("exportMenu");
   $("exportBtn").onclick = e => { e.stopPropagation(); menu.classList.toggle("open"); };
@@ -924,7 +1132,9 @@ function onKey(e) {
   if (e.key === "/") { e.preventDefault(); $("search").focus(); }
   else if (k === "f") fit(true, sel.length ? sel : visN);
   else if (e.key === " ") { e.preventDefault(); toggleSim(); }
-  else if (e.key === "Escape") { st.selected.clear(); st.path = null; hideCtx(); renderDetails(); }
+  else if (e.key === "Escape") { if (st.selected.size || st.path) { st.selected.clear(); st.path = null; } else if (st.ego) exitEgo(); else if (st.isolate) command("unisolate"); hideCtx(); renderDetails(); }
+  else if (k === "e" && sel.length === 1) enterEgo(sel[0].id, "all");
+  else if (k === "r" && sel.length === 1) enterEgo(sel[0].id, "mutual");
   else if (k === "n" && sel.length) isolate(sel);
   else if ((k === "h" || e.key === "Delete") && sel.length) hideNodes(sel);
   else if (k === "p" && sel.length) command("pin", sel[0]);
@@ -941,6 +1151,7 @@ function onKey(e) {
 function handleHash() {
   const h = new URLSearchParams(location.hash.slice(1));
   if (h.get("focus")) setTimeout(() => focusNode(h.get("focus").toLowerCase()), 300);
+  if (h.get("ego")) setTimeout(() => { const id = h.get("ego").toLowerCase(); if (byId.has(id)) enterEgo(id, EGO_MODES[h.get("mode")] ? h.get("mode") : "all"); }, 300);
   if (h.get("select")) setTimeout(() => {
     const ids = h.get("select").split(",").map(s => s.toLowerCase()).filter(id => byId.has(id));
     ids.forEach(id => { if (!byId.get(id).vis) st.forceShow.add(id); });
@@ -954,33 +1165,70 @@ let saveTimer = null;
 function autoSave() { clearTimeout(saveTimer); saveTimer = setTimeout(saveLayout, 800); }
 async function saveLayout() {
   const pos = {};
-  for (const nd of N) if (Number.isFinite(nd.x)) pos[nd.id] = [Math.round(nd.x * 10) / 10, Math.round(nd.y * 10) / 10, nd.fx != null ? 1 : 0];
+  for (const nd of N) {
+    const [x, y, fx] = st.ego?.snapshot.get(nd.id) || [nd.x, nd.y, nd.fx];
+    if (Number.isFinite(x)) pos[nd.id] = [Math.round(x * 10) / 10, Math.round(y * 10) / 10, fx != null ? 1 : 0];
+  }
   await chrome.storage.local.set({ graph_layout: { pos, hidden: [...st.hidden], layout: st.layout, savedAt: new Date().toISOString() } });
 }
 
+
 /* =================== Exportación =================== */
-async function doExport(kind) {
-  const prefix = RIR.filePrefix(DATA.caseMeta);
+function exportScope() {
   const ids = new Set(visN.map(n => n.id));
-  if (kind === "png") return exportPng(false);
-  if (kind === "png-all") return exportPng(true);
-  const map = {
-    "xlsx": () => [RIR.buildExcel(DATA, n => ids.has(n.id)), `${prefix}_grafo.xlsx`, { tipo: "excel_grafo_visible", perfiles: ids.size }],
-    "csv-nodes": () => [RIR.buildNodesCsv(visN.map(n => n.n)), `${prefix}_perfiles_grafo.csv`, { tipo: "csv_perfiles_grafo", perfiles: ids.size }],
-    "csv-edges": () => [RIR.buildEdgesCsv(M, ids), `${prefix}_aristas_grafo.csv`, { tipo: "csv_aristas_grafo" }],
-    "gexf": () => [RIR.buildGexf(M, ids, new Map(visN.map(n => [n.id, { x: n.x, y: n.y }])), DATA.caseMeta), `${prefix}.gexf`, { tipo: "gexf_posiciones" }],
-    "graphml": () => [RIR.buildGraphml(M, ids), `${prefix}.graphml`, { tipo: "graphml" }]
-  };
-  const [blob, name, detail] = map[kind]();
-  await RIR.exportBlob(blob, name, detail);
+  const ego = st.ego ? byId.get(st.ego.id) : null;
+  const suffix = ego ? `_centrado-${ego.n.username}-${st.ego.mode}` : "";
+  const title = ego ? `Vista centrada en @${ego.n.username} · ${EGO_MODES[st.ego.mode]}` : (visN.length === N.length ? "Grafo completo" : "Perfiles visibles en el grafo (filtros aplicados)");
+  return { ids, suffix, title, focusId: ego?.id || "", positions: new Map(visN.map(n => [n.id, { x: n.x, y: n.y }])) };
 }
 
-async function exportPng(all) {
-  const scale = 2;
+let exporting = false;
+async function doExport(kind) {
+  if (exporting) { RIR.toast("Hay una exportación en curso…"); return; }
+  exporting = true;
+  try {
+    const prefix = RIR.filePrefix(DATA.caseMeta);
+    const { ids, suffix, title, focusId, positions } = exportScope();
+    const detail = { perfiles: ids.size, vista: title };
+    if (kind === "png" || kind === "png-all") {
+      const blob = await renderPng(kind === "png-all");
+      await RIR.exportBlob(blob, `${prefix}_grafo${suffix}${kind === "png-all" ? "_completo" : ""}.png`, { tipo: kind === "png-all" ? "png_completo" : "png_vista", ...detail });
+      return;
+    }
+    if (kind === "report") {
+      RIR.toast("Generando informe…", { timeout: 2000 });
+      const image = await RIR.blobToDataUrl(await renderPng(true, 2400, 1));
+      await RIR.exportBlob(RIR.buildHtmlReport(DATA, { nodeFilter: n => ids.has(n.id), image, title, focusId }), `${prefix}_informe${suffix}.html`, { tipo: "informe_html", ...detail });
+      return;
+    }
+    if (kind === "zip") {
+      RIR.toast("Preparando paquete de evidencias…", { timeout: 2500 });
+      const png = await renderPng(true, 3600), reportPng = await renderPng(true, 2400, 1);
+      const pkg = await RIR.buildPackage(DATA, { ids, positions, png, reportPng, title, focusId });
+      await RIR.exportBlob(pkg.blob, pkg.name.replace("_paquete.zip", `_paquete${suffix}.zip`), { tipo: "paquete_zip", ficheros: pkg.files.length, ...detail });
+      return;
+    }
+    const map = {
+      "xlsx": () => [RIR.buildExcel(DATA, n => ids.has(n.id)), `${prefix}_grafo${suffix}.xlsx`, { tipo: "excel_grafo_visible" }],
+      "csv-nodes": () => [RIR.buildNodesCsv(visN.map(n => n.n)), `${prefix}_perfiles${suffix}.csv`, { tipo: "csv_perfiles_grafo" }],
+      "csv-edges": () => [RIR.buildEdgesCsv(M, ids), `${prefix}_aristas${suffix}.csv`, { tipo: "csv_aristas_grafo" }],
+      "gexf": () => [RIR.buildGexf(M, ids, positions, DATA.caseMeta), `${prefix}${suffix}.gexf`, { tipo: "gexf_posiciones" }],
+      "graphml": () => [RIR.buildGraphml(M, ids), `${prefix}${suffix}.graphml`, { tipo: "graphml" }]
+    };
+    if (!map[kind]) return;
+    const [blob, name, d] = map[kind]();
+    await RIR.exportBlob(blob, name, { ...d, ...detail });
+  } catch (err) {
+    RIR.toast(`No se pudo exportar: ${esc(err.message)}`, { timeout: 8000 });
+  } finally { exporting = false; }
+}
+
+// Imagen con cabecera del caso y leyenda. all = grafo visible completo; maxSide limita el tamaño (informes).
+async function renderPng(all, maxSide = 4200, scale = 2) {
   let w = W, h = H, v = { ...view };
   if (all) {
-    const b = boundsOf(visN), bw = b.x1 - b.x0 + 160, bh = b.y1 - b.y0 + 160;
-    const s = Math.min(1.6, 4200 / Math.max(bw, bh));
+    const b = boundsOf(visN.length ? visN : [{ x: 0, y: 0, r: 10 }]), bw = b.x1 - b.x0 + 200, bh = b.y1 - b.y0 + 200;
+    const s = Math.min(1.6, maxSide / Math.max(bw, bh));
     w = Math.max(1200, Math.round(bw * s)); h = Math.max(800, Math.round(bh * s));
     v = { k: s, x: w / 2 - (b.x0 + b.x1) / 2 * s, y: h / 2 - (b.y0 + b.y1) / 2 * s };
   }
@@ -1005,19 +1253,22 @@ async function exportPng(all) {
   const line1 = [cm.caseRef ? `Caso: ${cm.caseRef}` : "", cm.investigator ? `Investigador: ${cm.investigator}` : "", cm.unit || ""].filter(Boolean).join("   ·   ");
   c.fillText(line1 || "Caso sin referencia", 250, 36);
   c.fillStyle = "#9db3e6"; c.font = "12px Segoe UI, Arial";
-  c.fillText(`Generado ${new Date().toLocaleString("es-ES")} · Objetivos: ${M.targetIds.filter(id => byId.get(id).vis).map(id => "@" + byId.get(id).n.username).join(", ")} · ${fmt(visN.length)} perfiles, ${fmt(visE.length)} relaciones visibles`, 250, 58);
+  const { title } = exportScope();
+  c.fillText(`${title} · Generado ${new Date().toLocaleString("es-ES")} · ${fmt(visN.length)} perfiles, ${fmt(visE.length)} relaciones visibles`, 250, 58);
   c.fillText("Datos observados en la interfaz web de Instagram con la sesión del investigador. No certifica la totalidad de las listas.", 250, 76);
   c.strokeStyle = "#1d3a8a"; c.lineWidth = 1; c.beginPath(); c.moveTo(0, header / hs - .5); c.lineTo(w / hs, header / hs - .5); c.stroke();
   // Leyenda
   let lx = 16; const ly = (header + h) / hs - 16;
   c.font = "600 12px Segoe UI, Arial";
-  const legend = st.colorBy === "target"
-    ? [...M.targetIds.filter(id => byId.get(id).vis).map(id => [targetColor.get(id), "@" + byId.get(id).n.username]), [CATEGORIES.common.color, CATEGORIES.common.label]]
-    : Object.entries(CATEGORIES).filter(([k]) => visN.some(n => n.n.category === k)).map(([, cat]) => [cat.color, cat.label]);
+  const legend = st.ego
+    ? [[CATEGORIES.target.color, "@" + byId.get(st.ego.id).n.username], [CATEGORIES.mutual.color, "Se siguen mutuamente"], [CATEGORIES.follower.color, "Le sigue"], [CATEGORIES.following.color, "Lo sigue"], ["#FFC233", "Anillo ámbar: común a varios objetivos"]]
+    : st.colorBy === "target"
+      ? [...M.targetIds.filter(id => byId.get(id).vis).map(id => [targetColor.get(id), "@" + byId.get(id).n.username]), [CATEGORIES.common.color, CATEGORIES.common.label]]
+      : [...Object.entries(CATEGORIES).filter(([k]) => visN.some(n => n.n.category === k)).map(([, cat]) => [cat.color, cat.label]), ...(st.emph && visN.some(n => n.n.mutualCount && n.n.category !== "mutual") ? [[CATEGORIES.mutual.color, "Anillo cian: recíproco con algún objetivo"]] : [])];
   for (const [color, label] of legend) {
     c.fillStyle = color; c.beginPath(); c.arc(lx + 6, ly - 4, 6, 0, Math.PI * 2); c.fill();
     c.fillStyle = "#e6eeff"; c.fillText(label, lx + 16, ly); lx += c.measureText(label).width + 34;
   }
-  const blob = await new Promise(r => out.toBlob(r, "image/png"));
-  await RIR.exportBlob(blob, `${RIR.filePrefix(DATA.caseMeta)}_grafo${all ? "_completo" : ""}.png`, { tipo: all ? "png_completo" : "png_vista", perfiles: visN.length });
+  return new Promise(r => out.toBlob(r, "image/png"));
 }
+const exportPng = all => doExport(all ? "png-all" : "png");

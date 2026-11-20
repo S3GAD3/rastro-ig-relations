@@ -2,23 +2,30 @@ const { CATEGORIES, TAGS, fmt, fmtDate, esc } = RIR;
 const $ = id => document.getElementById(id);
 let data = null, rows = [], page = 0, pageSize = 100, sortKey = "targetCount", sortDir = -1;
 const selected = new Set();
+let idFilter = null;   // selección recibida desde el grafo (?ids=)
 
 document.addEventListener("DOMContentLoaded", async () => {
   for (const [k, c] of Object.entries(CATEGORIES)) $("fCat").add(new Option(c.label, k));
+  $("fCat").add(new Option("⇄ Recíproco con algún objetivo (incluye comunes)", "_mutual"));
   for (const [k, t] of Object.entries(TAGS)) { if (k) { $("fTag").add(new Option(t.label, k)); $("bulkTag").add(new Option(t.label, k)); } }
   $("fTag").add(new Option("Sin etiqueta", "none"));
   $("bulkTag").add(new Option("— Quitar etiqueta —", "__clear"));
   const qs = new URLSearchParams(location.search);
   if (qs.get("q")) $("search").value = qs.get("q");
   if (qs.get("cat")) $("fCat").value = qs.get("cat");
+  if (qs.get("ids")) idFilter = new Set(qs.get("ids").split(",").map(s => s.trim().toLowerCase()).filter(Boolean));
   await load();
   bind();
   // Actualización en vivo mientras se captura en otra pestaña
   let timer = null;
+  let logTimer = null, avTimer = null;
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== "local") return;
+    if (area !== "local" || !data) return;
     const keys = Object.keys(changes);
-    if (!keys.some(k => k.startsWith("rows_") || ["captures", "targets", "notes", "case_meta", "log"].includes(k))) return;
+    // Fotos: se actualizan en sitio. Registro: solo se recarga la lista del registro.
+    if (keys.some(k => k.startsWith("av_")) && RIR.applyAvatarChanges(changes, data.model).length) { clearTimeout(avTimer); avTimer = setTimeout(() => { if (!document.activeElement?.classList.contains("note")) render(); }, 1500); }
+    if (keys.some(k => k.startsWith("logc_"))) { clearTimeout(logTimer); logTimer = setTimeout(async () => { data.log = await RIR.loadLog(); renderLog(); }, 800); }
+    if (!keys.some(k => k.startsWith("rows_") || ["captures", "targets", "notes", "case_meta"].includes(k))) return;
     clearTimeout(timer);
     timer = setTimeout(() => { if (!document.activeElement?.classList.contains("note")) load(); }, 1200);
   });
@@ -42,11 +49,13 @@ function renderCards() {
     ["Objetivos", data.model.targetIds.length, "target"],
     ["Perfiles relacionados", nodes.length - data.model.targetIds.length, ""],
     ["Comunes (≥2 objetivos)", count("common"), "common"],
-    ["Recíprocos", count("mutual"), "mutual"],
+    ["Recíprocos con algún objetivo", nodes.filter(n => !n.isTarget && n.mutualCount > 0).length, "_mutual"],
     ["Relaciones", data.model.edges.size, null],
     ["Etiquetados", nodes.filter(n => n.tag).length, "tagged"]
   ];
-  $("cards").innerHTML = items.map(([l, v, k]) => `<div data-card="${k ?? ""}"><span>${fmt(v)}</span><small>${k && CATEGORIES[k] ? `<i class="dot" style="background:${CATEGORIES[k].color}"></i>` : ""}${l}</small></div>`).join("");
+  $("cards").innerHTML = items.map(([l, v, k]) => `<div data-card="${k ?? ""}"><span>${fmt(v)}</span><small>${k && CATEGORIES[k] ? `<i class="dot" style="background:${CATEGORIES[k].color}"></i>` : k === "_mutual" ? `<i class="dot" style="background:${CATEGORIES.mutual.color}"></i>` : ""}${l}</small></div>`).join("");
+  $("idChip").hidden = !idFilter;
+  if (idFilter) $("idChipTxt").textContent = `Mostrando ${fmt(idFilter.size)} perfiles enviados desde el grafo`;
 }
 
 function renderTargets() {
@@ -60,15 +69,18 @@ function renderTargets() {
       return `<div class="cv"><span>${rel === "followers" ? "Seguidores" : "Seguidos"}</span><div class="bar"><i style="width:${c ? (pct ?? 100) : 0}%"></i></div><span>${c ? fmt(c.count) : "—"}${d ? ` / ${fmt(d)}` : ""}${pct != null ? ` · ${pct}%` : ""}</span></div>`;
     };
     const img = n.avatar ? `<img src="${n.avatar}" alt="">` : `<span class="ph">${esc(n.username[0].toUpperCase())}</span>`;
-    return `<div class="tg">${img}<div class="n"><a href="https://www.instagram.com/${esc(n.username)}/" target="_blank" rel="noopener noreferrer">@${esc(n.username)}</a><small>${esc(t.displayName || "")}${t.isPrivate ? " · privada" : ""}</small></div>${line("followers")}${line("following")}</div>`;
+    const s = data.model.targetStats.get(id) || {};
+    return `<div class="tg">${img}<div class="n"><a href="https://www.instagram.com/${esc(n.username)}/" target="_blank" rel="noopener noreferrer">@${esc(n.username)}</a><small>${esc(t.displayName || "")}${t.isPrivate ? " · privada" : ""}</small></div>${line("followers")}${line("following")}<div class="tq"><button data-tq="${esc(id)}" title="Filtrar la tabla por sus recíprocos">⇄ ${fmt(s.mutual)} recíprocos</button>${data.model.targetIds.length > 1 ? `<span>◆ ${fmt(s.common)} comunes</span>` : ""}<a href="graph.html#ego=${encodeURIComponent(id)}&mode=mutual" title="Ver en el grafo con el perfil en el centro">◎ grafo</a></div></div>`;
   }).join("");
 }
 
 function currentFilter() {
   const q = $("search").value.trim().toLowerCase(), tgt = $("fTarget").value, cat = $("fCat").value, tag = $("fTag").value, ver = $("fVer").checked, note = $("fNote").checked;
   return n => {
+    if (idFilter && !idFilter.has(n.id)) return false;
     if (tgt && n.id !== tgt && !n.targets.has(tgt)) return false;
-    if (cat && n.category !== cat) return false;
+    if (cat === "_mutual") { const l = tgt ? n.targets.get(tgt) : null; if (n.isTarget || !(tgt ? l?.follower && l?.following : n.mutualCount > 0)) return false; }
+    else if (cat && n.category !== cat) return false;
     if (tag === "any" && !n.tag) return false;
     if (tag === "none" && n.tag) return false;
     if (tag !== "*" && tag !== "any" && tag !== "none" && n.tag !== tag) return false;
@@ -99,7 +111,7 @@ function render() {
   const tagOptions = Object.entries(TAGS).map(([k, t]) => `<option value="${k}">${t.label}</option>`).join("");
   $("body").innerHTML = vis.map(n => {
     const cat = CATEGORIES[n.category], tag = TAGS[n.tag];
-    const rel = esc(n.relationText).replace(/(@[A-Za-z0-9._]+):/g, "<b>$1</b>:");
+    const rel = esc(n.relationText).replace(/(@[A-Za-z0-9._]+):/g, "<b>$1</b>:").replace(/recíproco/g, '<span class="mut">⇄ recíproco</span>');
     return `<tr data-id="${esc(n.id)}" class="${selected.has(n.id) ? "sel" : ""}">
       <td class="c"><input type="checkbox" class="rowsel" ${selected.has(n.id) ? "checked" : ""}></td>
       <td>${n.avatar || n.avatarUrl ? `<img class="avatar" loading="lazy" referrerpolicy="no-referrer" src="${esc(n.avatar || n.avatarUrl)}" alt="" style="border-color:${tag?.color || cat.color}">` : `<span class="placeholder">${esc(n.username[0].toUpperCase())}</span>`}</td>
@@ -142,7 +154,7 @@ function bind() {
   $("cards").addEventListener("click", e => {
     const k = e.target.closest("[data-card]")?.dataset.card; if (k === undefined) return;
     $("fTag").value = k === "tagged" ? "any" : "*";
-    $("fCat").value = CATEGORIES[k] ? k : "";
+    $("fCat").value = CATEGORIES[k] || k === "_mutual" ? k : "";
     page = 0; apply();
   });
   $("selAll").addEventListener("change", e => { const vis = rows.slice(page * pageSize, page * pageSize + pageSize); vis.forEach(n => e.target.checked ? selected.add(n.id) : selected.delete(n.id)); render(); });
@@ -162,7 +174,7 @@ function bind() {
     const v = e.target.value; if (!v) return;
     const tag = v === "__clear" ? "" : v;
     await chrome.runtime.sendMessage({ type: "SET_NOTE", usernames: [...selected], tag });
-    for (const id of selected) data.model.nodes.get(id).tag = tag;
+    for (const id of selected) { const n = data.model.nodes.get(id); if (n) n.tag = tag; }
     RIR.toast(`${fmt(selected.size)} perfiles etiquetados como <b>${esc(TAGS[tag].label)}</b>`);
     e.target.value = ""; render(); renderCards();
   });
@@ -171,21 +183,38 @@ function bind() {
   $("exportBtn").onclick = e => { e.stopPropagation(); menu.classList.toggle("open"); };
   document.addEventListener("click", () => menu.classList.remove("open"));
   menu.querySelector(".menu-list").addEventListener("click", e => { const b = e.target.closest("[data-exp]"); if (b) { menu.classList.remove("open"); doExport(b.dataset.exp); } });
+  $("targets").addEventListener("click", e => { const b = e.target.closest("[data-tq]"); if (!b) return; $("fTarget").value = b.dataset.tq; $("fCat").value = "_mutual"; page = 0; apply(); });
+  $("idChipX").onclick = () => { idFilter = null; history.replaceState(null, "", "results.html"); renderCards(); page = 0; apply(); };
   $("importBtn").onclick = () => $("importFile").click();
   $("importFile").addEventListener("change", importCase);
-  $("logCsv").onclick = () => {
-    const csv = "﻿" + [["fecha_iso", "accion", "detalle"], ...data.log.map(l => { const { ts, action, ...r } = l; return [ts, action, JSON.stringify(r)]; })].map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(";")).join("\r\n");
-    RIR.exportBlob(new Blob([csv], { type: "text/csv;charset=utf-8" }), `${RIR.filePrefix(data.caseMeta)}_registro.csv`, { tipo: "registro" });
-  };
+  $("logCsv").onclick = () => RIR.exportBlob(new Blob([RIR.toCsv(RIR.logRows(data.log))], { type: "text/csv;charset=utf-8" }), `${RIR.filePrefix(data.caseMeta)}_registro.csv`, { tipo: "registro" });
+
   document.addEventListener("keydown", e => { if (e.key === "/" && document.activeElement.tagName !== "INPUT") { e.preventDefault(); $("search").focus(); } });
 }
 
+let exporting = false;
 async function doExport(kind) {
+  if (exporting) { RIR.toast("Hay una exportación en curso…"); return; }
+  exporting = true;
+  try { await runExport(kind); }
+  catch (err) { RIR.toast(`No se pudo exportar: ${esc(err.message)}`, { timeout: 8000 }); }
+  finally { exporting = false; }
+}
+async function runExport(kind) {
   const prefix = RIR.filePrefix(data.caseMeta);
   const ids = new Set(rows.map(n => n.id));
   for (const id of data.model.targetIds) ids.add(id);
   const f = currentFilter();
+  const filtered = rows.length !== data.model.nodes.size;
+  if (kind === "zip" || kind === "zip-view") {
+    RIR.toast("Preparando paquete de evidencias…", { timeout: 2500 });
+    const pkg = await RIR.buildPackage(data, kind === "zip" ? { title: "Caso completo" } : { ids, title: "Vista filtrada de la tabla" });
+    await RIR.exportBlob(pkg.blob, kind === "zip" ? pkg.name : pkg.name.replace("_paquete", "_paquete_vista"), { tipo: kind === "zip" ? "paquete_zip" : "paquete_zip_vista", ficheros: pkg.files.length, perfiles: kind === "zip" ? data.model.nodes.size : ids.size });
+    data.log = await RIR.loadLog(); renderLog();
+    return;
+  }
   const map = {
+    "report": () => [RIR.buildHtmlReport(data, filtered ? { nodeFilter: n => ids.has(n.id), title: "Vista filtrada de la tabla" } : { title: "Caso completo" }), `${prefix}_informe${filtered ? "_vista" : ""}.html`, { tipo: "informe_html", perfiles: filtered ? ids.size : data.model.nodes.size }],
     "xlsx": () => [RIR.buildExcel(data), `${prefix}.xlsx`, { tipo: "excel_completo", perfiles: data.model.nodes.size }],
     "xlsx-view": () => [RIR.buildExcel(data, n => n.isTarget || f(n)), `${prefix}_vista.xlsx`, { tipo: "excel_vista", perfiles: rows.length }],
     "csv-nodes": () => [RIR.buildNodesCsv(rows), `${prefix}_perfiles.csv`, { tipo: "csv_perfiles", perfiles: rows.length }],
@@ -196,7 +225,7 @@ async function doExport(kind) {
   };
   const [blob, name, detail] = map[kind]();
   await RIR.exportBlob(blob, name, detail);
-  data.log = (await chrome.storage.local.get("log")).log || [];
+  data.log = await RIR.loadLog();
   renderLog();
 }
 

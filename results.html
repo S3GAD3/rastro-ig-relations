@@ -17,7 +17,11 @@
     <div class="menu" id="exportMenu">
       <button class="pri" id="exportBtn">Exportar ▾</button>
       <div class="menu-list">
-        <button data-exp="xlsx">Excel · caso completo<small>Resumen, objetivos, perfiles, relaciones, comunes, registro</small></button>
+        <button data-exp="zip">Paquete de evidencias · caso completo (.zip)<small>Excel, informe, CSV, GEXF, GraphML, caso .json y SHA256SUMS</small></button>
+        <button data-exp="zip-view">Paquete de evidencias · vista filtrada (.zip)</button>
+        <button data-exp="report">Informe HTML / PDF<small>Cobertura, comunes, recíprocos por objetivo, etiquetados y huellas</small></button>
+        <hr>
+        <button data-exp="xlsx">Excel · caso completo<small>Resumen, objetivos, perfiles, matriz de comunes, recíprocos, relaciones, registro</small></button>
         <button data-exp="xlsx-view">Excel · solo la vista filtrada<small>Aplica los filtros y la búsqueda actuales</small></button>
         <hr>
         <button data-exp="csv-nodes">CSV perfiles (vista filtrada)</button>
@@ -34,6 +38,7 @@
     <section class="cards" id="cards"></section>
     <section class="targets" id="targets"></section>
 
+    <div class="idchip" id="idChip" hidden><span id="idChipTxt"></span> <button id="idChipX" class="ghost">Quitar filtro</button></div>
     <section class="toolbar">
       <input id="search" type="search" placeholder="Buscar username, nombre o nota…  ( / )">
       <select id="fTarget"><option value="">Todos los objetivos</option></select>

@@ -20,6 +20,9 @@
     <div class="menu" id="exportMenu">
       <button class="pri" id="exportBtn">Exportar ▾</button>
       <div class="menu-list">
+        <button data-exp="zip">Paquete de evidencias (.zip)<small>Excel, informe, PNG, CSV, GEXF, GraphML, caso y SHA256SUMS</small></button>
+        <button data-exp="report">Informe HTML / PDF<small>Imagen del grafo, cobertura, comunes, recíprocos y huellas</small></button>
+        <hr>
         <button data-exp="png">Imagen PNG · vista actual<small>Con cabecera de caso y leyenda</small></button>
         <button data-exp="png-all">Imagen PNG · grafo completo (alta resolución)</button>
         <hr>
@@ -34,6 +37,12 @@
 
   <div class="layout">
     <aside class="side left" id="left">
+      <section class="egoSec">
+        <h3>Vista centrada en el investigado</h3>
+        <select id="egoSel" title="El perfil elegido se coloca en el centro con sus relaciones alrededor"></select>
+        <div class="row2"><span>Mostrar</span><select id="egoMode"><option value="mutual">⇄ Recíprocos (coincidentes)</option><option value="common">◆ Comunes con otros objetivos</option><option value="all">Todas sus relaciones</option></select></div>
+        <small class="hint">Recíprocos = perfiles que aparecen a la vez en sus seguidores y en sus seguidos. También: clic derecho en un perfil → «Centrar vista», o teclas <kbd>E</kbd> / <kbd>R</kbd>.</small>
+      </section>
       <section>
         <h3>Leyenda · categorías</h3>
         <div id="legend" class="legend"></div>
@@ -62,6 +71,7 @@
         <h3>Visualización</h3>
         <div class="row2"><span>Etiquetas</span><select id="labels"><option value="auto">Automáticas</option><option value="all">Todas</option><option value="key">Solo clave</option><option value="none">Ninguna</option></select></div>
         <div class="row2"><span>Tamaño por</span><select id="sizeBy"><option value="targets">Nº objetivos</option><option value="degree">Grado</option><option value="uniform">Uniforme</option></select></div>
+        <label class="chk" title="Agranda y rodea con un anillo a los perfiles recíprocos y comunes; atenúa los que solo siguen o solo son seguidos"><input type="checkbox" id="emph" checked> Destacar coincidencias</label>
         <label class="chk"><input type="checkbox" id="photos" checked> Fotos de perfil en nodos</label>
         <label class="chk"><input type="checkbox" id="arrows" checked> Flechas de dirección</label>
         <label class="chk"><input type="checkbox" id="edgesOn" checked> Mostrar aristas</label>
@@ -70,6 +80,7 @@
 
     <main class="stage" id="stage">
       <canvas id="cv"></canvas>
+      <div class="egoBar" id="egoBar" hidden></div>
       <div class="tip" id="tip" hidden></div>
       <div class="ctxmenu" id="ctxmenu" hidden></div>
       <div class="hud">
@@ -78,7 +89,7 @@
       <div class="status" id="status"></div>
       <div class="help" id="help">
         <b>Ratón</b> clic seleccionar · <kbd>Shift</kbd>+clic añadir · <kbd>Shift</kbd>+arrastrar selección por área · arrastrar nodo para fijarlo · doble clic abrir en Instagram · clic derecho menú
-        <br><b>Teclado</b> <kbd>/</kbd> buscar · <kbd>F</kbd> encajar · <kbd>Espacio</kbd> pausar · <kbd>N</kbd> aislar vecindario · <kbd>H</kbd> ocultar · <kbd>P</kbd> fijar/soltar · <kbd>L</kbd> etiquetas · <kbd>1</kbd>-<kbd>5</kbd> etiquetar · <kbd>Esc</kbd> limpiar
+        <br><b>Teclado</b> <kbd>/</kbd> buscar · <kbd>F</kbd> encajar · <kbd>Espacio</kbd> pausar · <kbd>E</kbd> vista centrada · <kbd>R</kbd> solo recíprocos · <kbd>N</kbd> aislar vecindario · <kbd>H</kbd> ocultar · <kbd>P</kbd> fijar/soltar · <kbd>L</kbd> etiquetas · <kbd>1</kbd>-<kbd>5</kbd> etiquetar · <kbd>Esc</kbd> limpiar
         <button id="helpClose" class="ghost">×</button>
       </div>
       <div class="empty-graph" id="emptyGraph" hidden>

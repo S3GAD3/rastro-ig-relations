@@ -47,3 +47,9 @@ td .note:hover{border-color:var(--line)}td .note:focus{background:#020d3d}
 .notice{border:1px solid #5a2a7a;background:#1a0b3d;color:#e3cfff;border-radius:9px;padding:10px 12px;font-size:12px}
 .notice b{color:var(--mag)}
 @media(max-width:1000px){.cards{grid-template-columns:repeat(3,1fr)}}
+.tg .tq{grid-column:1/-1;display:flex;gap:8px;align-items:center;font-size:11px;color:var(--muted)}
+.tg .tq button{padding:2px 8px;font-size:11px;color:var(--cyan)}
+.tg .tq a{margin-left:auto;color:#ffd0fe;text-decoration:none;font-weight:700}
+.rel .mut{color:var(--cyan);font-weight:700}
+.idchip{display:flex;align-items:center;gap:10px;background:#2a0b5a;border:1px solid #5a2a9a;border-radius:8px;padding:6px 10px;font-size:12px}
+.cards{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}

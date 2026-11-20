@@ -6,14 +6,13 @@
  *   captures                  {"owner|relation": estado de captura}
  *   targets                   {owner: datos del perfil objetivo}
  *   rows_<owner>|<rel>_<n>    bloques de filas capturadas
- *   seen_<owner>|<rel>        usernames ya guardados (deduplicación)
  *   notes                     {username: {tag, note, updatedAt}}
- *   log                       registro de actividad (cadena de custodia)
+ *   log_meta / logc_<n>       registro de actividad en bloques de 500 (cadena de custodia, sin recorte)
  *   av_<username>             foto de perfil preservada (data URL)
  */
 const VERSION = chrome.runtime.getManifest().version;
 const DEFAULT_SETTINGS = { preserveAvatars: true, maxRecords: 10000 };
-const LOG_MAX = 20000;
+const LOG_CHUNK = 500;
 
 /* ---------- Exclusión mutua para evitar carreras en lectura/escritura ---------- */
 let chain = Promise.resolve();
@@ -22,21 +21,62 @@ function locked(fn) { const run = chain.then(fn, fn); chain = run.catch(() => {}
 const get = keys => chrome.storage.local.get(keys);
 const set = obj => chrome.storage.local.set(obj);
 const capKey = (owner, relation) => `${owner.toLowerCase()}|${relation}`;
+const chunkKey = (key, n) => `rows_${key}_${String(n).padStart(5, "0")}`;
+const logKey = n => `logc_${String(n).padStart(6, "0")}`;
 const nowIso = () => new Date().toISOString();
+// Lista de claves sin cargar los valores (las fotos preservadas pueden ocupar decenas de MB).
+async function allKeys() { return chrome.storage.local.getKeys ? chrome.storage.local.getKeys() : Object.keys(await get(null)); }
 
+/* ---------- Registro de actividad por bloques: añadir una entrada no reescribe todo el registro ---------- */
+let logState = null;
+async function loadLogState() {
+  if (logState) return logState;
+  const { log_meta, log } = await get(["log_meta", "log"]);
+  if (log_meta) {
+    const k = logKey(log_meta.n);
+    logState = { n: log_meta.n, cur: (await get(k))[k] || [] };
+  } else {
+    // Migración del registro único de versiones anteriores
+    const legacy = Array.isArray(log) ? log : [];
+    const out = {}; let n = 0;
+    for (let i = 0; i < legacy.length; i += LOG_CHUNK) out[logKey(n++)] = legacy.slice(i, i + LOG_CHUNK);
+    n = Math.max(0, n - 1);
+    logState = { n, cur: out[logKey(n)] || [] };
+    await set({ ...out, log_meta: { n } });
+    if (log) await chrome.storage.local.remove("log");
+  }
+  return logState;
+}
 async function addLog(action, detail = {}) {
-  const { log = [] } = await get("log");
-  log.push({ ts: nowIso(), action, ...detail });
-  if (log.length > LOG_MAX) log.splice(0, log.length - LOG_MAX);
-  await set({ log });
+  const s = await loadLogState();
+  const entry = { ts: nowIso(), action, ...detail };
+  if (s.cur.length >= LOG_CHUNK) { s.n += 1; s.cur = []; }
+  s.cur.push(entry);
+  await set({ [logKey(s.n)]: s.cur, log_meta: { n: s.n } });
 }
 
 async function getSettings() { const { settings } = await get("settings"); return { ...DEFAULT_SETTINGS, ...(settings || {}) }; }
 
+/* ---------- Deduplicación en memoria (se reconstruye desde las filas si el service worker se reinicia) ---------- */
+const seenCache = new Map();
+async function getSeen(key, state) {
+  let seen = seenCache.get(key);
+  if (seen) return seen;
+  const keys = state && Number.isInteger(state.nextChunk)
+    ? Array.from({ length: state.nextChunk }, (_, i) => chunkKey(key, i))
+    : (await allKeys()).filter(k => k.startsWith(`rows_${key}_`));
+  const blocks = keys.length ? await get(keys) : {};
+  seen = new Set();
+  for (const rows of Object.values(blocks)) for (const r of rows || []) if (r?.username) seen.add(r.username.toLowerCase());
+  seenCache.set(key, seen);
+  return seen;
+}
+
 /* ---------- Migración desde v0.2 (listas sin perfil propietario) ---------- */
 async function migrateLegacy() {
+  const probe = await get(["state_followers", "state_following"]);
+  if (!probe.state_followers && !probe.state_following) return;
   const all = await get(null);
-  if (!all.state_followers && !all.state_following) return;
   const captures = all.captures || {}, targets = all.targets || {};
   const removed = [];
   for (const relation of ["followers", "following"]) {
@@ -51,10 +91,9 @@ async function migrateLegacy() {
     const rows = chunkKeys.flatMap(k => all[k] || []);
     const key = capKey(owner, relation);
     const out = {};
-    for (let i = 0; i < rows.length; i += 500) out[`rows_${key}_${String(i / 500).padStart(5, "0")}`] = rows.slice(i, i + 500).map(r => ({ ...r, owner }));
-    out[`seen_${key}`] = rows.map(r => r.username.toLowerCase());
-    captures[key] = { owner, relation, status: st.status === "collecting" ? "paused" : (st.status || "completed"), count: rows.length, blocks: Object.keys(out).length - 1,
-      startedAt: st.startedAt, updatedAt: st.updatedAt, finishedAt: st.finishedAt, profileUrl: st.profileUrl, nextChunk: Math.ceil(rows.length / 500) };
+    for (let i = 0; i < rows.length; i += 500) out[chunkKey(key, i / 500)] = rows.slice(i, i + 500).map(r => ({ ...r, owner }));
+    captures[key] = { owner, relation, status: st.status === "collecting" ? "paused" : (st.status || "completed"), count: rows.length, blocks: Object.keys(out).length,
+      startedAt: st.startedAt, updatedAt: st.updatedAt, finishedAt: st.finishedAt, profileUrl: st.profileUrl, nextChunk: Math.ceil(rows.length / 500), maxRecords: DEFAULT_SETTINGS.maxRecords };
     targets[owner.toLowerCase()] = targets[owner.toLowerCase()] || { username: owner, profileUrl: `https://www.instagram.com/${owner}/` };
     await set(out);
   }
@@ -63,8 +102,14 @@ async function migrateLegacy() {
   await addLog("migracion", { detail: "Datos de la versión 0.2 migrados al modelo multi-objetivo." });
 }
 
+async function cleanupSeenKeys() {
+  // Desde la 0.4 la deduplicación no usa claves seen_ (se reconstruye desde las filas).
+  const old = (await allKeys()).filter(k => k.startsWith("seen_"));
+  if (old.length) await chrome.storage.local.remove(old);
+}
+
 chrome.runtime.onInstalled.addListener(async () => {
-  locked(migrateLegacy);
+  locked(async () => { await migrateLegacy(); await loadLogState(); await cleanupSeenKeys(); });
   // Las pestañas de Instagram abiertas antes de instalar/actualizar no tienen el script: se inyecta ahora.
   const tabs = await chrome.tabs.query({ url: "https://www.instagram.com/*" });
   for (const t of tabs) chrome.scripting.executeScript({ target: { tabId: t.id }, files: ["content.js"] }).catch(() => {});
@@ -75,8 +120,14 @@ chrome.runtime.onStartup.addListener(() => { locked(migrateLegacy); });
 chrome.commands.onCommand.addListener(async command => {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!tab?.id || !/^https:\/\/www\.instagram\.com\//.test(tab.url || "")) return;
-  const type = command === "capture-visible" ? "CAPTURE_VISIBLE" : command === "toggle-panel" ? "TOGGLE_PANEL" : null;
-  if (type) chrome.tabs.sendMessage(tab.id, { type }).catch(() => {});
+  const type = command === "capture-visible" ? "SHORTCUT_CAPTURE" : command === "toggle-panel" ? "TOGGLE_PANEL" : null;
+  if (!type) return;
+  try { await chrome.tabs.sendMessage(tab.id, { type }); }
+  catch {
+    // Pestaña sin script (abierta antes de instalar): se inyecta y se repite.
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] }).catch(() => {});
+    setTimeout(() => chrome.tabs.sendMessage(tab.id, { type }).catch(() => {}), 300);
+  }
 });
 
 /* ---------- Mensajería ---------- */
@@ -92,7 +143,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 const HANDLERS = {
   async GET_STATUS() {
-    await migrateLegacy();
     const { session = null, captures = {}, case_meta = {}, targets = {} } = await get(["session", "captures", "case_meta", "targets"]);
     return { session, captures, caseMeta: case_meta, targets, settings: await getSettings(), version: VERSION };
   },
@@ -104,36 +154,38 @@ const HANDLERS = {
     const existing = captures[key];
     if (msg.replace && existing) await removeCapture(owner, relation, captures);
     const settings = await getSettings();
-    const base = msg.replace || !existing ? { count: 0, blocks: 0, nextChunk: 0, startedAt: nowIso() } : existing;
-    captures[key] = { ...base, owner, relation, status: "collecting", profileUrl: `https://www.instagram.com/${owner}/`, maxRecords: settings.maxRecords, resumedAt: existing && !msg.replace ? nowIso() : undefined, updatedAt: nowIso() };
-    if (msg.target) targets[owner.toLowerCase()] = { ...(targets[owner.toLowerCase()] || {}), ...sanitizeTarget(msg.target, owner), observedAt: nowIso() };
-    else targets[owner.toLowerCase()] = targets[owner.toLowerCase()] || { username: owner, profileUrl: `https://www.instagram.com/${owner}/` };
-    // Cierra cualquier otra sesión abierta: solo una captura activa a la vez.
+    const fresh = msg.replace || !existing;
+    const base = fresh ? { count: 0, blocks: 0, nextChunk: 0, startedAt: nowIso() } : existing;
+    captures[key] = { ...base, owner, relation, status: "collecting", profileUrl: `https://www.instagram.com/${owner}/`, maxRecords: settings.maxRecords, resumedAt: fresh ? undefined : nowIso(), updatedAt: nowIso(), note: undefined };
+    const tk = owner.toLowerCase();
+    if (msg.target) targets[tk] = { ...(targets[tk] || {}), ...sanitizeTarget(msg.target, owner, targets[tk]), observedAt: nowIso() };
+    else targets[tk] = targets[tk] || { username: owner, profileUrl: `https://www.instagram.com/${owner}/` };
+    // Solo una captura activa a la vez: las demás quedan en pausa.
     for (const [k, c] of Object.entries(captures)) if (k !== key && c.status === "collecting") c.status = "paused";
-    if ((await getSettings()).preserveAvatars && targets[owner.toLowerCase()]?.avatarUrl) queueAvatars([{ username: owner, avatarUrl: targets[owner.toLowerCase()].avatarUrl }]);
+    if (settings.preserveAvatars && targets[tk]?.avatarUrl) queueAvatars([{ username: owner, avatarUrl: targets[tk].avatarUrl }], true);
     const session = { owner, relation, startedAt: nowIso() };
     await set({ captures, targets, session });
-    await addLog(msg.replace || !existing ? "inicio_captura" : "reanudar_captura", { owner, relation, url: String(msg.url || ""), declared: targets[owner.toLowerCase()]?.[relation === "followers" ? "followersDeclared" : "followingDeclared"] ?? null, acumulados: captures[key].count });
+    await addLog(fresh ? "inicio_captura" : "reanudar_captura", { owner, relation, url: String(msg.url || ""), declared: targets[tk]?.[relation === "followers" ? "followersDeclared" : "followingDeclared"] ?? null, acumulados: captures[key].count });
     return { session, capture: captures[key] };
   },
 
   async APPEND(msg) {
     const owner = validOwner(msg.owner), relation = validRelation(msg.relation);
     const { session, captures = {} } = await get(["session", "captures"]);
-    if (!session || session.owner.toLowerCase() !== owner.toLowerCase() || session.relation !== relation) {
+    const key = capKey(owner, relation);
+    const state = captures[key];
+    if (!session || !state || session.owner.toLowerCase() !== owner.toLowerCase() || session.relation !== relation) {
       throw new Error(`No hay una captura abierta para @${owner} · ${relLabel(relation)}. Pulsa «Iniciar captura».`);
     }
     if (!Array.isArray(msg.rows)) throw new Error("Lote no válido");
-    const key = capKey(owner, relation);
-    const state = captures[key];
-    const seenKey = `seen_${key}`;
-    const seen = new Set((await get(seenKey))[seenKey] || []);
+    const seen = await getSeen(key, state);
     const fresh = [];
+    let limitHit = false;
     for (const row of msg.rows) {
       const username = String(row?.username || "").trim();
       const lower = username.toLowerCase();
       if (!/^[A-Za-z0-9._]{1,30}$/.test(username) || seen.has(lower) || lower === owner.toLowerCase()) continue;
-      if (state.count + fresh.length >= state.maxRecords) break;
+      if (state.count + fresh.length >= state.maxRecords) { limitHit = true; break; }
       seen.add(lower);
       fresh.push({
         username, owner, relation,
@@ -146,15 +198,15 @@ const HANDLERS = {
     }
     const duplicates = msg.rows.length - fresh.length;
     if (fresh.length) {
-      const dataKey = `rows_${key}_${String(state.nextChunk || 0).padStart(5, "0")}`;
+      const dataKey = chunkKey(key, state.nextChunk || 0);
       Object.assign(state, { count: state.count + fresh.length, nextChunk: (state.nextChunk || 0) + 1, blocks: (state.blocks || 0) + 1, updatedAt: nowIso() });
       if (state.count >= state.maxRecords) state.note = `Límite preventivo de ${state.maxRecords.toLocaleString("es-ES")} perfiles alcanzado.`;
-      await set({ [dataKey]: fresh, [seenKey]: [...seen], captures });
+      try { await set({ [dataKey]: fresh, captures }); }
+      catch (e) { for (const r of fresh) seen.delete(r.username.toLowerCase()); throw e; }
       await addLog("bloque", { owner, relation, nuevos: fresh.length, duplicados: duplicates, total: state.count, modo: msg.auto ? "auto" : "manual" });
-      const settings = await getSettings();
-      if (settings.preserveAvatars) queueAvatars(fresh);
+      if ((await getSettings()).preserveAvatars) queueAvatars(fresh);
     }
-    return { added: fresh.length, duplicates, count: state.count, limitReached: state.count >= state.maxRecords };
+    return { added: fresh.length, duplicates, count: state.count, limitReached: limitHit || state.count >= state.maxRecords };
   },
 
   async FINISH_SESSION() {
@@ -182,11 +234,11 @@ const HANDLERS = {
   },
 
   async CLEAR_ALL(msg) {
-    const all = await get(null);
-    const keep = new Set(["settings"]);
-    if (msg.keepLog) keep.add("log");
-    if (msg.keepCase) keep.add("case_meta");
-    await chrome.storage.local.remove(Object.keys(all).filter(k => !keep.has(k)));
+    const keep = k => k === "settings" || (msg.keepLog && (k === "log_meta" || k.startsWith("logc_") || k === "log")) || (msg.keepCase && k === "case_meta");
+    await chrome.storage.local.remove((await allKeys()).filter(k => !keep(k)));
+    seenCache.clear();
+    avatarQueue.length = 0; avatarPending.clear();
+    if (!msg.keepLog) logState = null;
     await addLog("borrado_total", { detail: "Datos locales eliminados por el usuario." });
     return {};
   },
@@ -198,20 +250,25 @@ const HANDLERS = {
     meta.createdAt = meta.createdAt || nowIso();
     meta.updatedAt = nowIso();
     await set({ case_meta: meta });
-    if (JSON.stringify([case_meta.caseRef, case_meta.investigator]) !== JSON.stringify([meta.caseRef, meta.investigator])) await addLog("datos_caso", { caseRef: meta.caseRef, investigator: meta.investigator });
+    if (["caseRef", "investigator", "unit"].some(f => (case_meta[f] || "") !== (meta[f] || ""))) await addLog("datos_caso", { caseRef: meta.caseRef, investigator: meta.investigator, unit: meta.unit });
     return { caseMeta: meta };
   },
 
   async SET_SETTINGS(msg) {
     const settings = { ...(await getSettings()), ...(msg.settings || {}) };
     settings.maxRecords = Math.max(100, Math.min(100000, Number(settings.maxRecords) || DEFAULT_SETTINGS.maxRecords));
+    settings.preserveAvatars = !!settings.preserveAvatars;
     await set({ settings });
+    // El nuevo límite se aplica también a las capturas existentes.
+    const { captures = {} } = await get("captures");
+    for (const c of Object.values(captures)) { c.maxRecords = settings.maxRecords; if (c.count < c.maxRecords) delete c.note; }
+    await set({ captures });
     return { settings };
   },
 
   async SET_NOTE(msg) {
     const { notes = {} } = await get("notes");
-    const users = (Array.isArray(msg.usernames) ? msg.usernames : [msg.username]).map(u => String(u || "").toLowerCase()).filter(Boolean);
+    const users = (Array.isArray(msg.usernames) ? msg.usernames : [msg.username]).map(u => String(u || "").toLowerCase()).filter(u => /^[a-z0-9._]{1,30}$/.test(u));
     for (const u of users) {
       const cur = { ...(notes[u] || {}) };
       if ("tag" in msg) cur.tag = String(msg.tag || "");
@@ -224,39 +281,54 @@ const HANDLERS = {
     return { notes };
   },
 
-  async LOG(msg) { await addLog(String(msg.action || "evento"), msg.detail || {}); return {}; },
+  async LOG(msg) { await addLog(String(msg.action || "evento").slice(0, 60), msg.detail && typeof msg.detail === "object" ? msg.detail : {}); return {}; },
 
   async IMPORT_CASE(msg) {
     const data = msg.data;
     if (!data || data.format !== "rastro-ig-relations-case") throw new Error("El archivo no es un caso de RASTRO IG-RELATIONS.");
-    const { captures = {}, targets = {}, notes = {}, log = [] } = await get(["captures", "targets", "notes", "log"]);
+    const { captures = {}, targets = {}, notes = {} } = await get(["captures", "targets", "notes"]);
+    const settings = await getSettings();
     let imported = 0;
     for (const cap of data.captures || []) {
       const owner = validOwner(cap.owner), relation = validRelation(cap.relation);
       const key = capKey(owner, relation);
-      const seenKey = `seen_${key}`;
-      const seen = new Set((await get(seenKey))[seenKey] || []);
-      const state = captures[key] || { owner, relation, count: 0, blocks: 0, nextChunk: 0, status: cap.status || "completed", startedAt: cap.startedAt, finishedAt: cap.finishedAt, profileUrl: `https://www.instagram.com/${owner}/`, maxRecords: (await getSettings()).maxRecords };
+      const state = captures[key] || { owner, relation, count: 0, blocks: 0, nextChunk: 0, status: cap.status || "completed", startedAt: cap.startedAt, finishedAt: cap.finishedAt, profileUrl: `https://www.instagram.com/${owner}/`, maxRecords: settings.maxRecords };
       if (state.status === "collecting") state.status = "paused";
-      const rows = (cap.rows || []).filter(r => r?.username && !seen.has(String(r.username).toLowerCase()));
-      for (let i = 0; i < rows.length; i += 500) {
-        const block = rows.slice(i, i + 500).map(r => ({ ...r, owner, relation }));
-        block.forEach(r => seen.add(r.username.toLowerCase()));
-        await set({ [`rows_${key}_${String(state.nextChunk).padStart(5, "0")}`]: block });
-        state.nextChunk += 1; state.blocks += 1; state.count += block.length;
+      const seen = await getSeen(key, captures[key] ? state : { nextChunk: 0 });
+      const rows = [];
+      for (const r of cap.rows || []) {
+        const u = String(r?.username || "").trim(), l = u.toLowerCase();
+        if (!/^[A-Za-z0-9._]{1,30}$/.test(u) || seen.has(l) || l === owner.toLowerCase()) continue;
+        seen.add(l);
+        rows.push({
+          username: u, owner, relation,
+          displayName: String(r.displayName || "").slice(0, 150), verified: !!r.verified,
+          avatarUrl: String(r.avatarUrl || "").slice(0, 2000), profileUrl: `https://www.instagram.com/${u}/`,
+          capturedAt: String(r.capturedAt || ""), position: Number(r.position) || state.count + rows.length + 1, imported: true
+        });
       }
+      for (let i = 0; i < rows.length; i += 500) {
+        await set({ [chunkKey(key, state.nextChunk)]: rows.slice(i, i + 500) });
+        state.nextChunk += 1; state.blocks += 1;
+      }
+      state.count += rows.length;
       imported += rows.length;
       captures[key] = state;
-      await set({ [seenKey]: [...seen] });
     }
-    for (const [k, t] of Object.entries(data.targets || {})) targets[k.toLowerCase()] = { ...t, ...(targets[k.toLowerCase()] || {}) };
-    for (const [k, n] of Object.entries(data.notes || {})) if (!notes[k]) notes[k] = n;
+    for (const [k, t] of Object.entries(data.targets || {})) { const lk = k.toLowerCase(); if (/^[a-z0-9._]{1,30}$/.test(lk)) targets[lk] = { ...t, ...(targets[lk] || {}) }; }
+    for (const [k, n] of Object.entries(data.notes || {})) { const lk = k.toLowerCase(); if (/^[a-z0-9._]{1,30}$/.test(lk) && !notes[lk] && n && typeof n === "object") notes[lk] = { tag: String(n.tag || ""), note: String(n.note || "").slice(0, 4000), updatedAt: n.updatedAt }; }
     const out = { captures, targets, notes };
     if (data.caseMeta && !(await get("case_meta")).case_meta?.caseRef) out.case_meta = data.caseMeta;
-    if (Array.isArray(data.avatars)) for (const [u, d] of data.avatars) if (typeof d === "string" && d.startsWith("data:image/")) out[`av_${u}`] = d;
+    if (Array.isArray(data.avatars)) for (const [u, d] of data.avatars) if (/^[A-Za-z0-9._]{1,30}$/.test(String(u)) && typeof d === "string" && /^data:image\/(png|jpe?g|webp|gif);base64,/.test(d) && d.length < 400000) out[`av_${String(u).toLowerCase()}`] = d;
     await set(out);
     await addLog("importar_caso", { fichero: String(msg.fileName || ""), registros: imported, sha256: String(msg.sha256 || ""), origen: data.caseMeta?.caseRef || "" });
     return { imported };
+  },
+
+  async OPEN_PAGE(msg) {
+    const page = ["graph.html", "results.html"].includes(msg.page) ? msg.page : "graph.html";
+    await chrome.tabs.create({ url: chrome.runtime.getURL(page) + (typeof msg.hash === "string" ? "#" + msg.hash.slice(0, 200) : "") });
+    return {};
   },
 
   async PRESERVE_AVATARS(msg) {
@@ -268,49 +340,63 @@ const HANDLERS = {
 
 async function removeCapture(owner, relation, captures) {
   const key = capKey(owner, relation);
-  const all = await get(null);
-  await chrome.storage.local.remove(Object.keys(all).filter(k => k.startsWith(`rows_${key}_`) || k === `seen_${key}`));
+  const keys = (await allKeys()).filter(k => k.startsWith(`rows_${key}_`) || k === `seen_${key}`);
+  if (keys.length) await chrome.storage.local.remove(keys);
+  seenCache.delete(key);
   delete captures[key];
 }
 
-function sanitizeTarget(t, owner) {
-  const num = v => (Number.isFinite(Number(v)) && v !== null && v !== "" ? Number(v) : null);
+function sanitizeTarget(t, owner, prev = {}) {
+  const num = v => (v !== null && v !== "" && v !== undefined && Number.isFinite(Number(v)) ? Number(v) : null);
+  const keep = (v, old) => (v === null || v === "" ? (old ?? v) : v);   // no pisar datos buenos con lecturas vacías
   return {
     username: owner,
-    displayName: String(t.displayName || "").slice(0, 150),
-    avatarUrl: String(t.avatarUrl || "").slice(0, 2000),
-    bio: String(t.bio || "").slice(0, 1000),
-    followersDeclared: num(t.followersDeclared),
-    followingDeclared: num(t.followingDeclared),
-    postsDeclared: num(t.postsDeclared),
+    displayName: keep(String(t.displayName || "").slice(0, 150), prev.displayName),
+    avatarUrl: keep(String(t.avatarUrl || "").slice(0, 2000), prev.avatarUrl),
+    bio: keep(String(t.bio || "").slice(0, 1000), prev.bio),
+    followersDeclared: keep(num(t.followersDeclared), prev.followersDeclared),
+    followingDeclared: keep(num(t.followingDeclared), prev.followingDeclared),
+    postsDeclared: keep(num(t.postsDeclared), prev.postsDeclared),
     isPrivate: !!t.isPrivate,
-    verified: !!t.verified,
+    verified: !!t.verified || !!prev.verified,
     profileUrl: `https://www.instagram.com/${owner}/`
   };
 }
 
 /* ---------- Preservación de fotos de perfil (las URL del CDN caducan) ---------- */
-const avatarQueue = [];
+const avatarQueue = [], avatarPending = new Set();
 let avatarWorkers = 0;
-function queueAvatars(rows) {
-  for (const r of rows) if (r?.username && /^https:\/\/[^/]*(cdninstagram\.com|fbcdn\.net)\//.test(r.avatarUrl || "")) avatarQueue.push({ username: r.username.toLowerCase(), url: r.avatarUrl });
-  while (avatarWorkers < 3 && avatarQueue.length) { avatarWorkers += 1; avatarWorker().finally(() => { avatarWorkers -= 1; }); }
+function queueAvatars(rows, priority = false) {
+  for (const r of rows) {
+    const u = String(r?.username || "").toLowerCase();
+    if (!u || avatarPending.has(u) || !/^https:\/\/[^/]*(cdninstagram\.com|fbcdn\.net)\//.test(r.avatarUrl || "")) continue;
+    avatarPending.add(u);
+    avatarQueue[priority ? "unshift" : "push"]({ username: u, url: r.avatarUrl });
+  }
+  while (avatarWorkers < 4 && avatarQueue.length) { avatarWorkers += 1; avatarWorker().finally(() => { avatarWorkers -= 1; }); }
 }
 async function avatarWorker() {
   while (avatarQueue.length) {
-    const { username, url } = avatarQueue.shift();
-    const key = `av_${username}`;
-    if ((await get(key))[key]) continue;
-    try {
-      const res = await fetch(url, { credentials: "omit" });
-      if (!res.ok) continue;
-      const blob = await res.blob();
-      if (!blob.type.startsWith("image/") || blob.size > 250000) continue;
-      const buf = new Uint8Array(await blob.arrayBuffer());
-      let bin = ""; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
-      await set({ [key]: `data:${blob.type};base64,${btoa(bin)}` });
-    } catch { /* URL caducada o sin red: se ignora */ }
-    await new Promise(r => setTimeout(r, 120));
+    const batch = avatarQueue.splice(0, 8);
+    const have = await get(batch.map(b => `av_${b.username}`));
+    const out = {};
+    for (const { username, url } of batch) {
+      const key = `av_${username}`;
+      if (have[key]) { avatarPending.delete(username); continue; }
+      try {
+        const res = await fetch(url, { credentials: "omit" });
+        if (!res.ok) continue;
+        const blob = await res.blob();
+        if (!blob.type.startsWith("image/") || blob.size > 250000) continue;
+        const buf = new Uint8Array(await blob.arrayBuffer());
+        let bin = ""; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+        out[key] = `data:${blob.type};base64,${btoa(bin)}`;
+      } catch { /* URL caducada o sin red: se ignora */ }
+      finally { avatarPending.delete(username); }
+      await new Promise(r => setTimeout(r, 60));
+    }
+    // Escritura agrupada: menos eventos de cambio para la tabla y el grafo.
+    if (Object.keys(out).length) await set(out);
   }
 }
 

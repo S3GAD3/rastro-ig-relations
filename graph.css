@@ -100,3 +100,25 @@ textarea{width:100%;min-height:70px;resize:vertical}
 .path input{width:100%}
 .pathres{font-size:12px;display:flex;flex-wrap:wrap;gap:4px;align-items:center}
 .pathres span{cursor:pointer;color:var(--cyan)}
+/* Vista centrada */
+.egoSec{background:linear-gradient(180deg,#1a0b4a55,transparent)}
+.egoSec select{width:100%}
+.hint{color:var(--muted);font-size:10.5px;line-height:1.5}
+.egoBar{position:absolute;left:50%;top:12px;transform:translateX(-50%);display:flex;align-items:center;gap:10px;background:#000a35ee;border:1px solid var(--mag);border-radius:12px;padding:6px 10px;z-index:25;box-shadow:0 10px 30px #000a;max-width:calc(100% - 120px);flex-wrap:wrap;justify-content:center}
+.egoBar .ego-who{display:flex;align-items:center;gap:7px;font-size:13px}
+.egoBar .ego-who img,.egoBar .ego-who .ph{width:28px;height:28px;border-radius:50%;object-fit:cover;border:2px solid var(--mag);background:#13307a;display:grid;place-items:center;font-weight:800;font-size:11px}
+.egoBar .seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.egoBar .seg button{border:0;border-radius:0;background:transparent;padding:6px 10px;font-weight:600}
+.egoBar .seg button b{color:var(--cyan);margin-left:3px}
+.egoBar .seg button.on{background:var(--cyan);color:#01104a}.egoBar .seg button.on b{color:#01104a}
+.egoBar .ego-legend{display:flex;align-items:center;gap:5px;font-size:11px;color:var(--muted)}
+.egoBar .ego-legend .dot{margin-left:6px}
+.egoList{display:grid;gap:4px}
+.egoRow{display:flex;align-items:center;gap:5px;font-size:12px}
+.egoRow .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;display:flex;align-items:center;gap:6px}
+.egoRow .nm:hover{color:var(--cyan)}
+.egoRow button{padding:3px 8px;font-size:11px}
+.ti .egob{padding:2px 7px;font-size:13px;line-height:1;background:transparent;color:var(--mag);border-color:#5a2a9a}
+.ti .egob:hover{background:var(--mag);color:#fff}
+.help{max-width:min(640px,calc(100% - 80px))}
+.stage.ego-on .help{display:none}
