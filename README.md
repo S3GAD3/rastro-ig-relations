@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <b>Captura local, análisis en grafo y exportación con cadena de custodia de las relaciones de Instagram.</b><br>
+  <b>Captura local, análisis en grafo y exportación con registro de integridad de las relaciones de Instagram.</b><br>
   Extensión para Chrome y Edge (Manifest V3) orientada a ciberinteligencia y OSINT.
 </p>
 
@@ -30,7 +30,7 @@
   - [4. Grafo de relaciones](#4-grafo-de-relaciones)
   - [5. Vista centrada y coincidencias](#5-vista-centrada-y-coincidencias)
   - [6. Etiquetas, notas y rutas](#6-etiquetas-notas-y-rutas)
-  - [7. Exportación y cadena de custodia](#7-exportación-y-cadena-de-custodia)
+  - [7. Exportación e integridad](#7-exportación-e-integridad)
   - [8. Trasladar o fusionar casos](#8-trasladar-o-fusionar-casos)
 - [Conceptos: categorías y relaciones](#conceptos-categorías-y-relaciones)
 - [Atajos de teclado](#atajos-de-teclado)
@@ -54,7 +54,7 @@
 - **Perfiles comunes**: los que están conectados con dos o más objetivos. Son puntos de unión entre personas investigadas.
 - **Vínculos directos** entre objetivos y **rutas** entre dos perfiles cualesquiera.
 
-Todo se procesa **en el navegador del investigador**. Cada captura y cada exportación quedan anotadas en un **registro de actividad**, y los ficheros exportados llevan **hash SHA-256**, para documentarlos en diligencias o informes.
+Todo se procesa **en el navegador del investigador**. Cada captura y cada exportación quedan anotadas en un **registro de actividad**, y los ficheros exportados llevan **hash SHA-256**, para documentarlos en informes de investigación.
 
 ## Qué hace y qué no hace
 
@@ -112,7 +112,7 @@ cd rastro-ig-relations && git pull
 
 ## Guía rápida (5 minutos)
 
-1. **Popup → Caso**: escribe la referencia (p. ej., `DP 1234/2026`), tu TIP/ID y la unidad.
+1. **Popup → Caso**: escribe la referencia del caso, tu identificador de investigador y tu organización o equipo (campos «Investigador (TIP / ID)» y «Unidad»).
 2. En Instagram, entra en el perfil investigado y pulsa **seguidores**. Aparece el panel de RASTRO abajo a la derecha.
 3. Pulsa **Iniciar captura** en el panel o `Alt+Shift+C`.
 4. **Desplaza la lista hasta el final.** Se registra sola mientras bajas. Vigila la barra de cobertura.
@@ -126,7 +126,7 @@ Para cruzar varios objetivos, repite la captura con otros perfiles (por ejemplo,
 
 ### 1. Datos del caso
 
-En el popup, la sección **Caso** recoge la referencia o número de diligencias, el investigador (TIP/ID), la unidad y unas observaciones. Estos datos aparecen en los nombres de fichero, en la hoja *Resumen* del Excel, en la cabecera de los PNG y en el informe. Los cambios quedan en el registro de actividad.
+En el popup, la sección **Caso** recoge la referencia del caso, el identificador del investigador, la organización o equipo y unas observaciones. Estos datos aparecen en los nombres de fichero, en la hoja *Resumen* del Excel, en la cabecera de los PNG y en el informe. Los cambios quedan en el registro de actividad.
 
 El popup muestra tres pasos (**Datos del caso → Abrir lista en Instagram → Capturar desplazando**) y marca en qué punto estás.
 
@@ -221,7 +221,7 @@ Formas de abrirla:
 - **Ruta más corta**: en el panel de análisis escribe origen y destino, o usa el clic derecho → *Ruta: marcar como origen* / *calcular hasta aquí*.
 - **Vecinos comunes**: selecciona dos o más perfiles y el panel muestra a quién siguen o quién les sigue en común.
 
-### 7. Exportación y cadena de custodia
+### 7. Exportación e integridad
 
 Cada exportación se descarga con un nombre del tipo `RASTRO-IG_<caso>_<fecha-hora>...`. La extensión calcula su **SHA-256**, lo muestra en pantalla (con botón *Copiar*) y lo anota en el registro de actividad.
 
@@ -279,7 +279,7 @@ Un perfil común también puede ser recíproco con uno o varios objetivos. Por e
 | Formato | Contenido | Uso típico |
 |---|---|---|
 | **ZIP de evidencias** | Todo lo siguiente + `SHA256SUMS.txt` | Entrega y archivo |
-| **Informe HTML** | Datos del caso, imagen del grafo, cobertura, vínculos entre objetivos, matriz de comunes, recíprocos por objetivo, etiquetados, registro de capturas y hashes | Informe o diligencia (imprimible en PDF) |
+| **Informe HTML** | Datos del caso, imagen del grafo, cobertura, vínculos entre objetivos, matriz de comunes, recíprocos por objetivo, etiquetados, registro de capturas y hashes | Informe de investigación (imprimible en PDF) |
 | **Excel (.xlsx)** | Hojas: *Resumen*, *Objetivos*, *Perfiles*, *Comunes (matriz)*, *Recíprocos por objetivo*, *Relaciones*, *Etiquetados*, una hoja por lista capturada y *Registro actividad* | Análisis y filtrado |
 | **CSV perfiles** | Una fila por perfil con categoría, recíprocos, etiqueta y nota | Hojas de cálculo |
 | **CSV aristas** | `Source;Target` dirigidas «sigue a», con nombres, categorías, recíproca y URL | Maltego, i2 Analyst's Notebook, Gephi |
@@ -371,7 +371,7 @@ Las notas completas de cada versión están en [Releases](https://github.com/S3G
 
 ## Uso responsable
 
-Esta herramienta está pensada para investigaciones **legítimas y autorizadas** (ciberinteligencia, investigación policial o judicial, OSINT profesional, ciberseguridad e investigación académica). Quien la utilice es responsable de:
+Esta herramienta está pensada para investigaciones **legítimas y autorizadas** (ciberinteligencia, OSINT profesional, ciberseguridad, periodismo de investigación e investigación académica). Quien la utilice es responsable de:
 
 - disponer de la base legal o la autorización necesarias para tratar los datos;
 - cumplir la normativa de protección de datos aplicable (RGPD, LOPDGDD u otras);
