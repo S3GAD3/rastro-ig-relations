@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <img alt="Versión" src="https://img.shields.io/badge/versión-0.4.0-00ECFA">
+  <img alt="Versión" src="https://img.shields.io/badge/versión-0.4.1-00ECFA">
   <img alt="Manifest V3" src="https://img.shields.io/badge/Manifest-V3-F404FA">
   <img alt="Navegadores" src="https://img.shields.io/badge/Chrome%20%7C%20Edge-compatible-4C8DFF">
   <img alt="Licencia MIT" src="https://img.shields.io/badge/licencia-MIT-7CF29A">
@@ -112,7 +112,7 @@ cd rastro-ig-relations && git pull
 
 ## Guía rápida (5 minutos)
 
-1. **Popup → Caso**: escribe la referencia del caso, tu identificador de investigador y tu organización o equipo (campos «Investigador (TIP / ID)» y «Unidad»).
+1. **Popup → Caso**: escribe la referencia del caso, tu identificador de investigador y tu organización o equipo (campos «Investigador / ID» y «Organización o equipo»).
 2. En Instagram, entra en el perfil investigado y pulsa **seguidores**. Aparece el panel de RASTRO abajo a la derecha.
 3. Pulsa **Iniciar captura** en el panel o `Alt+Shift+C`.
 4. **Desplaza la lista hasta el final.** Se registra sola mientras bajas. Vigila la barra de cobertura.
@@ -353,6 +353,9 @@ img/               Logotipo e iconos
 No hay dependencias externas ni paso de compilación: el código se carga tal cual.
 
 ## Historial de versiones
+
+**0.4.1**
+- Textos de interfaz e informes con lenguaje neutro de investigación en fuentes abiertas.
 
 **0.4.0**
 - Vista centrada en el investigado (recíprocos, comunes, todas) y opción *Destacar coincidencias*.

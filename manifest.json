@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "RASTRO IG-RELATIONS",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Captura local de seguidores y seguidos de Instagram, análisis multi-objetivo en grafo y exportación a Excel con registro de actividad.",
   "permissions": ["storage", "unlimitedStorage", "scripting", "tabs"],
   "host_permissions": ["https://www.instagram.com/*", "https://*.cdninstagram.com/*", "https://*.fbcdn.net/*"],
